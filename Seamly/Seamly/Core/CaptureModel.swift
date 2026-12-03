@@ -46,14 +46,15 @@ struct Capture: Identifiable {
 /// The source of truth for captures. Scans the App Group on launch and foreground, imports
 /// finished sessions into app storage, drives assembly, and composites for export.
 ///
-/// Named for what it owns rather than where it is shown: the app is one-shot, so there is no
-/// library surface. `CaptureStore` was avoided deliberately — it would read as a sibling of
-/// `StitchKit.SessionStore`, which it is not. `@MainActor` (UI state) with heavy work
-/// delegated off-actor.
+/// Publishes saved stitches and retryable source image sets for the SwiftUI screens.
+/// Heavy work runs off the main actor.
 @MainActor
 @Observable
 final class CaptureModel {
     private(set) var captures: [Capture] = []
+    private(set) var photoSources: [SavedPhotoSource] = []
+    private(set) var activePhotoSourceIDs: Set<UUID> = []
+    private(set) var importedPhotoSourceID: UUID?
     /// Set when the most recent pickup produced nothing stitchable, for a friendly nudge.
     private(set) var lastPickupWasEmpty = false
     /// 0…1 while a video import decodes; nil when idle. Drives a determinate progress view.
@@ -82,6 +83,10 @@ final class CaptureModel {
     var isAssemblingNewArrival: Bool { arrivalAssemblyCount > 0 }
 
     private let appStore: SessionStore
+    private let photoSourceStore: PhotoSourceStore
+    private let photoImportWorkflow: PhotoImportWorkflow
+    private let stagePhotoSource: @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource
+    private var photoImportAttemptID: UUID?
     private let groupStore: SessionStore?
     private let groupContainer: URL?
     private let diag: Diagnostics
@@ -89,11 +94,23 @@ final class CaptureModel {
     private var isRefreshing = false
     private var refreshQueued = false
 
-    init(appContainer: URL = CaptureModel.appContainerURL(), groupContainer: URL? = AppGroup.containerURL) {
+    init(
+        appContainer: URL = CaptureModel.appContainerURL(),
+        groupContainer: URL? = AppGroup.containerURL,
+        photoPlanner: any PhotoPlanning = RustPhotoPlanner(),
+        stagePhotoSource: @escaping @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource = { store, images in
+            try await Task.detached { try store.stagePhotos(images) }.value
+        }
+    ) {
+        let diagnostics = Diagnostics(containerURL: groupContainer, category: .app)
+        let sourceStore = PhotoSourceStore(containerURL: appContainer, diagnostics: diagnostics)
         self.appStore = SessionStore(containerURL: appContainer)
+        self.photoSourceStore = sourceStore
+        self.photoImportWorkflow = PhotoImportWorkflow(sourceStore: sourceStore, planner: photoPlanner)
+        self.stagePhotoSource = stagePhotoSource
         self.groupStore = groupContainer.map { SessionStore(containerURL: $0) }
         self.groupContainer = groupContainer
-        self.diag = Diagnostics(containerURL: groupContainer, category: .app)
+        self.diag = diagnostics
     }
 
     /// App-owned storage under Application Support.
@@ -180,13 +197,53 @@ final class CaptureModel {
         lastPickupWasEmpty = false
     }
 
-    /// Import picked screenshots as a new capture. Recovers scroll order from overlap, falling back
-    /// to the pick order (badged) only when recovery can't chain them into one segment — pick order
-    /// is a guess, so it must not override an order the pixels actually settled.
+    /// Publish the source images before starting the planner, so they can be retried from Library.
     func importPhotos(_ images: [CGImage]) async {
-        await runImport { store, diag in
-            try MediaImporter.write(images: images, into: store, strategy: .recoverOrInputOrder, source: .photos, diag: diag)
+        let attemptID = UUID()
+        photoImportAttemptID = attemptID
+        importedPhotoSourceID = nil
+        importError = nil
+        do {
+            try Task.checkCancellation()
+            let source = try await stagePhotoSource(photoSourceStore, images)
+            reloadPhotoSources()
+            try Task.checkCancellation()
+            guard photoImportAttemptID == attemptID else { return }
+            importedPhotoSourceID = source.id
+            _ = try await stitchPhotoSource(source.id, photoAttempt: attemptID)
+        } catch {
+            guard photoImportAttemptID == attemptID, !Task.isCancelled, !(error is CancellationError) else { return }
+            if case PhotoPlanningError.insufficientInput = error, importedPhotoSourceID == nil {
+                lastPickupWasEmpty = true
+            } else {
+                importError = CaptureCondition.message(for: error)
+            }
+            diag.log("import[photos]: FAILED: \(error)")
         }
+    }
+
+    func retryPhotos(sourceID: UUID) async -> UUID? {
+        do {
+            return try await stitchPhotoSource(sourceID)
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) {
+                diag.log("retry[photos]: FAILED: \(error)")
+            }
+            return nil
+        }
+    }
+
+    private func stitchPhotoSource(_ id: UUID, photoAttempt: UUID? = nil) async throws -> UUID? {
+        guard activePhotoSourceIDs.insert(id).inserted else { return nil }
+        defer {
+            activePhotoSourceIDs.remove(id)
+            reloadPhotoSources()
+        }
+        let stitchID = try await photoImportWorkflow.stitch(sourceID: id)
+        reload()
+        await assemble(stitchID, announce: photoAttempt != nil && !Task.isCancelled, photoAttempt: photoAttempt)
+        try Task.checkCancellation()
+        return stitchID
     }
 
     /// Import one screen recording as a new capture: decode it into keyframes through the real
@@ -229,7 +286,7 @@ final class CaptureModel {
         }
     }
 
-    /// Shared tail: run a `MediaImporter.write` off-main, then reload + assemble the new capture, or
+    /// Run video import off-main, then reload and assemble the new capture, or
     /// record a user-visible error. `.notEnoughContent` maps to the friendly empty nudge.
     private func runImport(_ body: @escaping @Sendable (SessionStore, Diagnostics) throws -> UUID) async {
         let store = appStore
@@ -384,13 +441,22 @@ final class CaptureModel {
         captures = appStore.loadAll().map { session in
             existing[session.id] ?? Capture(session: session, folder: appStore.folder(for: session.id))
         }
+        reloadPhotoSources()
+    }
+
+    private func reloadPhotoSources() {
+        do {
+            photoSources = try photoSourceStore.loadSources()
+        } catch {
+            diag.log("source images reload FAILED: \(error)")
+        }
     }
 
     /// Assemble (or re-assemble) one capture's proxy off the main actor. Pass `announce: true`
     /// only when this capture just **arrived** (see `pendingResult`) — the default `false`
     /// keeps launch/foreground re-assembly of already-stored captures and `update(_:)`'s
     /// post-edit re-assembly silent.
-    func assemble(_ id: UUID, announce: Bool = false) async {
+    func assemble(_ id: UUID, announce: Bool = false, photoAttempt: UUID? = nil) async {
         guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
         let session = captures[index].session
         let folder = captures[index].folder
@@ -412,7 +478,6 @@ final class CaptureModel {
         case .success(let proxy):
             captures[index].proxy = proxy
             captures[index].phase = .ready
-            if announce { pendingResult = id }
         case .failure(let error):
             // The log keeps the raw error (a bare Swift enum prints its case name here, which
             // `localizedDescription` would throw away); the phase carries only what a person
@@ -423,7 +488,9 @@ final class CaptureModel {
             // only on success is how "coming back from a broadcast does nothing" ships: the
             // capture fails, nothing is pushed, and the user is left on home with no
             // indication anything happened. See DECISIONS.md [B4].
-            if announce { pendingResult = id }
+        }
+        if announce && !Task.isCancelled && (photoAttempt == nil || photoAttempt == photoImportAttemptID) {
+            pendingResult = id
         }
     }
 

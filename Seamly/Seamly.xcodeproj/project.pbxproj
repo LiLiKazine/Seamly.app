@@ -8,7 +8,9 @@
 
 /* Begin PBXBuildFile section */
 		D0D0D00000000000000000A3 /* StitchKit in Frameworks */ = {isa = PBXBuildFile; productRef = D0D0D00000000000000000A2 /* StitchKit */; };
+		B011F10000000000000000A3 /* StitchBridge in Frameworks */ = {isa = PBXBuildFile; productRef = B011F10000000000000000A2 /* StitchBridge */; };
 		D0D0D00000000000000000B3 /* StitchKit in Frameworks */ = {isa = PBXBuildFile; productRef = D0D0D00000000000000000B2 /* StitchKit */; };
+		B011F10000000000000000B3 /* StitchBridge in Frameworks */ = {isa = PBXBuildFile; productRef = B011F10000000000000000B2 /* StitchBridge */; };
 		D0D0D00000000000000000CD /* SeamlyBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D0D0D00000000000000000C2 /* SeamlyBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -99,6 +101,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D0D0D00000000000000000A3 /* StitchKit in Frameworks */,
+				B011F10000000000000000A3 /* StitchBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -121,6 +124,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D0D0D00000000000000000B3 /* StitchKit in Frameworks */,
+				B011F10000000000000000B3 /* StitchBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -172,6 +176,7 @@
 			name = Seamly;
 			packageProductDependencies = (
 				D0D0D00000000000000000A2 /* StitchKit */,
+				B011F10000000000000000A2 /* StitchBridge */,
 			);
 			productName = Seamly;
 			productReference = B3CFC87C2FF912610078D068 /* Seamly.app */;
@@ -241,6 +246,7 @@
 			name = SeamlyBroadcast;
 			packageProductDependencies = (
 				D0D0D00000000000000000B2 /* StitchKit */,
+				B011F10000000000000000B2 /* StitchBridge */,
 			);
 			productName = SeamlyBroadcast;
 			productReference = D0D0D00000000000000000C2 /* SeamlyBroadcast.appex */;
@@ -283,6 +289,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				D0D0D00000000000000000A1 /* XCLocalSwiftPackageReference "StitchKit" */,
+				B011F10000000000000000A1 /* XCLocalSwiftPackageReference "StitchBridge" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B3CFC87D2FF912610078D068 /* Products */;
@@ -803,6 +810,10 @@
 			isa = XCLocalSwiftPackageReference;
 			relativePath = StitchKit;
 		};
+		B011F10000000000000000A1 /* XCLocalSwiftPackageReference "StitchBridge" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "Rust/crates/stitch-bridge/dist/apple";
+		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -810,9 +821,17 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = StitchKit;
 		};
+		B011F10000000000000000A2 /* StitchBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StitchBridge;
+		};
 		D0D0D00000000000000000B2 /* StitchKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = StitchKit;
+		};
+		B011F10000000000000000B2 /* StitchBridge */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StitchBridge;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

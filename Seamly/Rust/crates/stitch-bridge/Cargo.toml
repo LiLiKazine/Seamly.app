@@ -1,0 +1,16 @@
+[package]
+name = "stitch-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+stitch-core = { path = "../stitch-core" }
+boltffi = { version = "=0.32.1", default-features = false }
+futures-channel = "0.3"
+
+[dev-dependencies]
+futures-executor = "0.3"

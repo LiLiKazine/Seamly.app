@@ -4,6 +4,7 @@ import StitchKit
 /// Where the app goes. Home is the root, because the app opens on the most recent capture.
 enum Route: Hashable {
     case library
+    case sourceImages(UUID)
     case review(UUID)
 }
 
@@ -113,9 +114,18 @@ struct AppShell: View {
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $importSource) { source in
-            ImportSheet(source: source, model: model, onClose: { importSource = nil })
-                .presentationDetents([.medium])
-                .interactiveDismissDisabled(model.importProgress != nil || model.isAssemblingNewArrival)
+            ImportSheet(
+                source: source,
+                model: model,
+                onClose: { importSource = nil },
+                onOpenSourceImages: { id in
+                    guard let route = sourceImagesRoute(id) else { return }
+                    importSource = nil
+                    path = [.library, route]
+                }
+            )
+            .presentationDetents([.medium])
+            .interactiveDismissDisabled(model.importProgress != nil || model.isAssemblingNewArrival)
         }
     }
 
@@ -127,10 +137,23 @@ struct AppShell: View {
                 model: model,
                 liveCapture: liveCapture.availability,
                 onOpen: { path.append(.review($0)) },
+                onOpenSourceImages: { id in
+                    if let route = sourceImagesRoute(id) { path.append(route) }
+                },
                 onBack: { path.removeLast() },
                 onVideo: { importSource = .video },
                 onPhotos: { importSource = .photos },
                 onDiagnostics: { showDiagnostics = true }
+            )
+        case .sourceImages(let id):
+            SourceImagesScreen(
+                sourceID: id,
+                model: model,
+                onBack: { path.removeLast() },
+                onStitched: { stitchID in
+                    guard path.last == route else { return }
+                    path[path.count - 1] = .review(stitchID)
+                }
             )
         case .review(let id):
             ReviewScreen(
@@ -141,6 +164,10 @@ struct AppShell: View {
                 onExport: { exportTarget = id }
             )
         }
+    }
+
+    private func sourceImagesRoute(_ id: UUID) -> Route? {
+        model.photoSources.contains { $0.id == id } ? .sourceImages(id) : nil
     }
 
     @ViewBuilder

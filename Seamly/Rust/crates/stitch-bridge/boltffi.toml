@@ -1,0 +1,12 @@
+[package]
+name = "stitch_bridge"
+crate = "stitch-bridge"
+
+[targets.apple]
+deployment_target = "26.0"
+ios_architectures = ["arm64"]
+simulator_architectures = ["arm64", "x86_64"]
+cargo_args = ["--locked"]
+
+[targets.apple.swift]
+module_name = "StitchBridge"

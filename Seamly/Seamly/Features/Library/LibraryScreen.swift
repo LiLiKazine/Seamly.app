@@ -6,6 +6,7 @@ struct LibraryScreen: View {
     let model: CaptureModel
     var liveCapture: LiveCaptureAvailability = .available
     var onOpen: (UUID) -> Void
+    var onOpenSourceImages: (UUID) -> Void
     var onBack: () -> Void
     var onVideo: () -> Void
     var onPhotos: () -> Void
@@ -20,7 +21,7 @@ struct LibraryScreen: View {
         VStack(spacing: 0) {
             NavBar(
                 title: "Library",
-                subtitle: SeamlyNumber.counted(model.captures.count, "capture", "captures"),
+                subtitle: SeamlyNumber.counted(model.captures.count + model.photoSources.count, "item", "items"),
                 large: true,
                 onBack: onBack
             ) {
@@ -40,10 +41,10 @@ struct LibraryScreen: View {
                 .accessibilityLabel("More")
             }
 
-            if model.captures.isEmpty {
+            if model.captures.isEmpty && model.photoSources.isEmpty {
                 EmptyState(
                     symbol: "tray",
-                    title: "No captures yet",
+                    title: "No saved items yet",
                     message: "Anything you record or import shows up here."
                 )
                 .frame(maxHeight: .infinity)
@@ -63,15 +64,25 @@ struct LibraryScreen: View {
 
     private var list: some View {
         List {
-            ForEach(model.captures) { capture in
-                CaptureListRow(
-                    capture: capture,
-                    onOpen: { onOpen(capture.id) },
-                    onDelete: { model.delete(capture.id) }
-                )
+            sourceImagesRows
                 .listRowInsets(EdgeInsets(top: 0, leading: layout.gutter, bottom: 0, trailing: layout.gutter))
                 .listRowSeparator(.hidden)
                 .listRowBackground(SeamlyColor.paper)
+            if !model.captures.isEmpty {
+                Section {
+                    ForEach(model.captures) { capture in
+                        CaptureListRow(
+                            capture: capture,
+                            onOpen: { onOpen(capture.id) },
+                            onDelete: { model.delete(capture.id) }
+                        )
+                        .listRowInsets(EdgeInsets(top: 0, leading: layout.gutter, bottom: 0, trailing: layout.gutter))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(SeamlyColor.paper)
+                    }
+                } header: {
+                    stitchesHeading
+                }
             }
             Section {
                 ImportRow(symbol: "film", title: "From Video",
@@ -95,21 +106,71 @@ struct LibraryScreen: View {
 
     private var grid: some View {
         ScrollView {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 190), spacing: SeamlySpace.s7)],
-                spacing: SeamlySpace.s7
-            ) {
-                ForEach(model.captures) { capture in
-                    CaptureGridCard(
-                        capture: capture,
-                        onOpen: { onOpen(capture.id) },
-                        onDelete: { model.delete(capture.id) }
-                    )
+            VStack(alignment: .leading, spacing: SeamlySpace.s5) {
+                sourceImagesRows
+                if !model.captures.isEmpty {
+                    stitchesHeading
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 190), spacing: SeamlySpace.s7)],
+                        spacing: SeamlySpace.s7
+                    ) {
+                        ForEach(model.captures) { capture in
+                            CaptureGridCard(
+                                capture: capture,
+                                onOpen: { onOpen(capture.id) },
+                                onDelete: { model.delete(capture.id) }
+                            )
+                        }
+                    }
                 }
             }
             .padding(.horizontal, layout.gutter)
             .padding(.top, SeamlySpace.s5)
             .padding(.bottom, SeamlySpace.s8)
         }
+    }
+
+    private var sourceImagesRows: some View {
+        ForEach(model.photoSources) { source in
+            Button {
+                onOpenSourceImages(source.id)
+            } label: {
+                HStack(spacing: SeamlySpace.s4) {
+                    Image(systemName: "photo.stack")
+                        .foregroundStyle(SeamlyColor.accent)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Source images")
+                            .font(SeamlyFont.headline)
+                            .foregroundStyle(SeamlyColor.ink)
+                        Text(source.createdAt, format: .dateTime.month().day().hour().minute())
+                            .font(SeamlyFont.caption)
+                            .foregroundStyle(SeamlyColor.inkFaint)
+                        Text(sourceStatus(source))
+                            .font(SeamlyFont.caption)
+                            .foregroundStyle(SeamlyColor.inkMuted)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .foregroundStyle(SeamlyColor.inkFaint)
+                }
+                .padding(.vertical, SeamlySpace.s4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("source-images-row")
+        }
+    }
+
+    private var stitchesHeading: some View {
+        Text("Stitches")
+            .font(SeamlyFont.caps)
+            .seamlyCapsTracking()
+            .foregroundStyle(SeamlyColor.inkFaint)
+    }
+
+    private func sourceStatus(_ source: SavedPhotoSource) -> LocalizedStringKey {
+        if model.activePhotoSourceIDs.contains(source.id) { return "Stitching…" }
+        if case .failed = source.status { return "Stitching failed" }
+        return "Ready to stitch"
     }
 }

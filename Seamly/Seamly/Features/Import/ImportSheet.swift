@@ -15,10 +15,12 @@ struct ImportSheet: View {
     let source: Source
     let model: CaptureModel
     let onClose: () -> Void
+    let onOpenSourceImages: (UUID) -> Void
 
     @State private var videoSelection: PhotosPickerItem?
     @State private var photoSelection: [PhotosPickerItem] = []
     @State private var pickError: String?
+    @State private var photoImportTask: Task<Void, Never>?
     @State private var started = false
     /// True for the WHOLE of a pick, from the tap to the import returning.
     ///
@@ -37,7 +39,7 @@ struct ImportSheet: View {
 
     var body: some View {
         SheetChrome(title: isVideo ? "From Video" : "From Photos") {
-            if working { SeamlyButton("Cancel", variant: .plain, size: .small, action: onClose) }
+            if working { SeamlyButton("Cancel", variant: .plain, size: .small, action: closeImport) }
         } trailing: {
             if !working && started { SeamlyButton("Done", variant: .plain, size: .small, action: onClose) }
         } content: {
@@ -62,8 +64,11 @@ struct ImportSheet: View {
         }
         .onChange(of: photoSelection) { _, items in
             guard !items.isEmpty else { return }
-            Task { await loadPhotos(items) }
+            photoImportTask?.cancel()
+            photoImportTask = Task { await loadPhotos(items) }
         }
+        .onAppear { model.clearImportError() }
+        .onDisappear { photoImportTask?.cancel() }
     }
 
     // MARK: - States
@@ -76,7 +81,7 @@ struct ImportSheet: View {
                                 detail: "Only the frames that moved are kept")
                 }
             } else {
-                PhotosPicker(selection: $photoSelection, maxSelectionCount: 20, matching: .images) {
+                PhotosPicker(selection: $photoSelection, maxSelectionCount: 20, selectionBehavior: .ordered, matching: .images) {
                     importLabel(symbol: "photo.on.rectangle", title: "Choose overlapping screenshots",
                                 detail: "Pick at least two")
                 }
@@ -119,12 +124,21 @@ struct ImportSheet: View {
             HStack(spacing: SeamlySpace.s4) {
                 SeamlyButton("Cancel", variant: .outline, action: onClose)
                     .frame(maxWidth: .infinity)
-                SeamlyButton("Try again") {
-                    model.clearImportError()
-                    pickError = nil
-                    started = false
+                if !isVideo, pickError == nil, let id = model.importedPhotoSourceID,
+                   model.photoSources.contains(where: { $0.id == id }) {
+                    SeamlyButton("Open source images") {
+                        model.clearImportError()
+                        onOpenSourceImages(id)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    SeamlyButton("Try again") {
+                        model.clearImportError()
+                        pickError = nil
+                        started = false
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
         }
     }
@@ -146,6 +160,11 @@ struct ImportSheet: View {
     }
 
     // MARK: - Picking
+
+    private func closeImport() {
+        photoImportTask?.cancel()
+        onClose()
+    }
 
     private func loadVideo(_ item: PhotosPickerItem) async {
         pickError = nil
@@ -169,6 +188,7 @@ struct ImportSheet: View {
 
     private func loadPhotos(_ items: [PhotosPickerItem]) async {
         pickError = nil
+        model.clearImportError()
         photoSelection = []
         started = true
         running = true
@@ -180,12 +200,15 @@ struct ImportSheet: View {
                     pickError = "Couldn't read photo \(i + 1)."
                     return
                 }
+                try Task.checkCancellation()
                 guard let source = CGImageSourceCreateWithData(data as CFData, nil),
                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                     pickError = "Photo \(i + 1) isn't a decodable image."
                     return
                 }
                 images.append(image)
+            } catch is CancellationError {
+                return
             } catch {
                 pickError = CaptureCondition.message(for: error)
                 return

@@ -25,7 +25,7 @@ export. Seamly fills that gap for every app.
 
 ## How It Works
 
-There are three ways to get a long screenshot, all converging on the same stitching core.
+There are three ways to get a long screenshot. All save stitches in the same format.
 
 ### Record (live broadcast)
 
@@ -60,8 +60,9 @@ frame-picking code the live path uses (sampled at 30 fps) and stitches in captur
 ### From Photos
 
 **From Photos** on home stitches a set of overlapping screenshots you took by hand.
-Scroll order is recovered from the pixels; if the frames can't be confidently chained,
-Seamly falls back to your pick order and says so on the result screen.
+Seamly looks for a continuous chain of overlapping images and tries your pick order
+if it cannot recover one. If either order produces a continuous chain, Seamly saves
+the stitch. Otherwise, the source images stay in Library so you can retry.
 
 ## Features
 
@@ -106,12 +107,13 @@ Seamly falls back to your pick order and says so on the result screen.
 
 ## Architecture
 
-Three build products plus a diagnostic CLI and a shared container:
+The main components and their responsibilities:
 
 | Piece | Role |
 |---|---|
 | **`StitchKit`** (local Swift package) | Pure, testable core — vertical profiling, offset matching, chrome-band detection, frame picking, order recovery, and compositing. Core Graphics + Accelerate only; no UIKit, no ReplayKit. Imported by both the app and the extension. |
-| **`Seamly`** (app target, SwiftUI) | The Paper interface: Home opens on the most recent capture, Library lists them all, Review is the capture at length, and repair is a queue that walks you through its weak points one at a time. **Derives all stitch geometry** and does the heavy compositing. |
+| **Rust workspace** | Plans new Photos stitches and freezes their seams. The app calls its async API through BoltFFI. |
+| **`Seamly`** (app target, SwiftUI) | Home opens on the most recent Stitch. Library shows Stitches and retryable source image sets. Review displays stitches and guides repair. Swift assembles previews, composites exports, and plans video and broadcast stitches. |
 | **`SeamlyBroadcast`** (Broadcast Upload Extension) | `RPBroadcastSampleHandler` that receives live frames and does only the minimum real-time work: profile each frame, bank a keyframe when the view has scrolled far enough, fire the safety cue. Holds one frame at a time and computes **no** geometry (stays under the ~50 MB extension memory limit). |
 | **`stitch-cli`** (package executable) | Runs the real pipeline over an arbitrary clip or screenshot directory and writes the result where you can look at it. Exists because the failure modes here are *visual* — see [Testing](#testing). |
 | App Group container | Shared handoff — the extension writes raw keyframes + a manifest; the app reads them after the broadcast stops, then moves them into app storage. |
@@ -293,7 +295,7 @@ measurements, crops each source frame by its own chrome, and draws **hard cuts**
 
 | Layer | Choice |
 |---|---|
-| Language | Swift 6 (app, extension, and `StitchKit`; the Xcode test targets are still on Swift 5) |
+| Language | Swift 6 (app, extension, and `StitchKit`; Xcode test targets use Swift 5) and Rust (Photos planning) |
 | UI | SwiftUI + Observation (`@Observable`) |
 | Concurrency | Swift Concurrency (`async`/`await`, actors, `Task.detached` for pixel work) — no GCD |
 | Screen capture | ReplayKit system broadcast (`RPSystemBroadcastPickerView` + Broadcast Upload Extension) |
@@ -304,8 +306,6 @@ measurements, crops each source frame by its own chrome, and draws **hard cuts**
 | Color | Source-preserving (the capture's color space is carried through the manifest) |
 | Testing | Swift Testing (`import Testing`) |
 | Minimum target | iOS 26.0 |
-
-No third-party dependencies.
 
 ## Project Structure
 
@@ -355,7 +355,7 @@ Seamly/                            # repo root (README, CLAUDE.md, DECISIONS.md,
 
 - Xcode 26+ (iOS 26.0 SDK)
 - iOS 26.0 deployment target
-- No third-party dependencies (100% first-party frameworks)
+- Rust installed through rustup. The build script installs the pinned BoltFFI CLI and Apple targets.
 - A device for real capture — the broadcast picker and system broadcast are best
   exercised on hardware
 
@@ -364,12 +364,13 @@ Seamly/                            # repo root (README, CLAUDE.md, DECISIONS.md,
 ```bash
 git clone https://github.com/<your-org>/seamly.git
 cd seamly
+scripts/build-rust-apple.sh
 open Seamly/Seamly.xcodeproj
 ```
 
 Set your development team under *Signing & Capabilities* (both the app and the
 `SeamlyBroadcast` extension need signing, and both must share the same **App Group**),
-select a device, and hit ⌘R. No API keys or configuration needed.
+select a device, and hit ⌘R. Rerun the Apple build script after changing Rust or the bridge.
 
 ## Testing
 

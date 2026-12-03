@@ -172,8 +172,8 @@ Two conventions are load-bearing, each paid for with a real bug (see `DECISIONS.
   `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, so anything meant to be usable off the main
   actor (`CaptureCondition`, `CaptureFacts`, `ZoomState`, `StitchAssembler`, `MediaImporter`)
   must say so. SwiftUI views must **not**.
-- **First-party frameworks only.** No third-party dependencies — Core Graphics, Accelerate,
-  ReplayKit, AVFoundation, PhotosUI, SwiftUI.
+- **Apple adapters use first-party frameworks.** The Rust Photos planner uses BoltFFI for its
+  native bridge. Generate its local Swift package before building the Xcode project.
 
 ## Error handling
 
@@ -205,6 +205,9 @@ go to `Diagnostics` (unified log + a durable App Group file `DiagnosticsView` re
 # Fetch the binary test fixtures — REQUIRED ONCE on a fresh clone, before any test run.
 # They are GitHub Release assets, not committed; see "Fixtures" below.
 scripts/fetch-fixtures.sh
+
+# Generate the local Apple binding package before an Xcode build.
+scripts/build-rust-apple.sh
 
 # StitchKit tests — the fast, primary loop (no simulator, no signing).
 swift test --package-path Seamly/StitchKit

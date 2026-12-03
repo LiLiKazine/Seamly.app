@@ -13,7 +13,8 @@ public enum KeyframeIO {
     public enum IOError: Error { case encodeFailed, decodeFailed, sizeMismatch }
 
     /// Write `image` as raw 8-bit BGRA (premultiplied), tightly packed (no row padding).
-    public static func writeRaw(_ image: CGImage, to url: URL) throws {
+    /// A supplied color space converts the pixels before encoding.
+    public static func writeRaw(_ image: CGImage, to url: URL, colorSpace: CGColorSpace? = nil) throws {
         let width = image.width, height = image.height
         let bytesPerRow = width * 4
         var buffer = [UInt8](repeating: 0, count: bytesPerRow * height)
@@ -22,7 +23,7 @@ public enum KeyframeIO {
                 data: raw.baseAddress,
                 width: width, height: height,
                 bitsPerComponent: 8, bytesPerRow: bytesPerRow,
-                space: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
+                space: colorSpace ?? image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
             ) else { throw IOError.encodeFailed }
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))

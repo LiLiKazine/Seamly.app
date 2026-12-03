@@ -133,6 +133,123 @@ struct MediaImportTests {
         #expect(model.pendingResult == capture.id)
     }
 
+    @Test func failedPhotoPlanningCanBeRetriedAfterRelaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let first = CaptureModel(
+            appContainer: root,
+            groupContainer: nil,
+            photoPlanner: FixedPhotoPlanner(result: .failure(.disconnected))
+        )
+
+        await first.importPhotos([images[1], images[2], images[0]])
+
+        let source = try #require(first.photoSources.first)
+        #expect(first.captures.isEmpty)
+        #expect(first.pendingResult == nil)
+        #expect(source.status == .failed(.disconnected))
+
+        let reopened = CaptureModel(
+            appContainer: root,
+            groupContainer: nil,
+            photoPlanner: FixedPhotoPlanner(result: .success(Self.recoveredPhotoPlan))
+        )
+        await reopened.refresh()
+        #expect(reopened.photoSources.map(\.id) == [source.id])
+        let result = await reopened.retryPhotos(sourceID: source.id)
+
+        #expect(reopened.photoSources.isEmpty)
+        let stitch = try #require(reopened.captures.first)
+        #expect(stitch.id == source.destinationID)
+        #expect(stitch.session.keyframes.map(\.id) == [source.keyframes[2].id, source.keyframes[0].id, source.keyframes[1].id])
+        #expect(result == stitch.id)
+        #expect(reopened.pendingResult == nil)
+    }
+
+    @Test func cancelDuringPhotoPlanningKeepsTheSourceImages() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let planner = PausedPhotoPlanner()
+        let model = CaptureModel(appContainer: root, groupContainer: nil, photoPlanner: planner)
+        let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let importing = Task { await model.importPhotos([images[1], images[2], images[0]]) }
+
+        await planner.waitUntilStarted()
+        importing.cancel()
+        await planner.finish(with: Self.recoveredPhotoPlan)
+        await importing.value
+
+        #expect(model.photoSources.count == 1)
+        #expect(model.captures.isEmpty)
+        #expect(model.pendingResult == nil)
+        #expect(model.importError == nil)
+    }
+
+    @Test func previewFailureKeepsTheSavedPhotoStitch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let planner = FixedPhotoPlanner(result: .success(Self.recoveredPhotoPlan))
+        let model = CaptureModel(appContainer: root, groupContainer: nil, photoPlanner: planner)
+        let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        await model.importPhotos([images[1], images[2], images[0]])
+        let stitch = try #require(model.captures.first)
+        let keyframe = try #require(stitch.session.keyframes.first)
+        let file = stitch.folder.appendingPathComponent(keyframe.filename)
+        let bytes = try Data(contentsOf: file)
+        try FileManager.default.removeItem(at: file)
+
+        let reopened = CaptureModel(appContainer: root, groupContainer: nil, photoPlanner: planner)
+        await reopened.refresh()
+        let failedStitch = try #require(reopened.captures.first)
+        #expect(failedStitch.id == stitch.id)
+        #expect(reopened.photoSources.isEmpty)
+        guard case .failed = failedStitch.phase else {
+            Issue.record("A failed preview should keep the saved stitch visible")
+            return
+        }
+        #expect(reopened.pendingResult == nil)
+
+        try bytes.write(to: file)
+        await reopened.refresh()
+        #expect(reopened.captures.first?.phase == .ready)
+        #expect(reopened.captures.first?.session.seams == stitch.session.seams)
+    }
+
+    @Test func cancelledStagingCannotReplaceTheCurrentImportsSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let staging = PausedPhotoStaging()
+        let model = CaptureModel(
+            appContainer: root,
+            groupContainer: nil,
+            photoPlanner: FixedPhotoPlanner(result: .failure(.disconnected)),
+            stagePhotoSource: { store, images in try await staging.stage(store, images: images) }
+        )
+        let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let first = Task { await model.importPhotos(images) }
+        await staging.waitUntilPaused()
+        first.cancel()
+        await model.importPhotos(images)
+        await staging.resume()
+        await first.value
+
+        let failure = try #require(model.photoSources.first { $0.status == .failed(.disconnected) })
+        #expect(model.photoSources.count == 2)
+        #expect(model.importedPhotoSourceID == failure.id)
+    }
+
+    private static var recoveredPhotoPlan: FrozenPhotoPlan {
+        FrozenPhotoPlan(
+            orderedInputIndices: [2, 0, 1],
+            seams: (0..<2).map { index in
+                PhotoPlanSeam(fromIndex: index, dx: 0, dy: 140, confidence: 0.9, isLowConfidence: false)
+            },
+            automaticBars: [],
+            orderAssumed: false
+        )
+    }
+
     /// Launch/foreground re-assembly of a capture already sitting in app storage — as opposed to
     /// one this `CaptureModel` instance just imported — must leave `pendingResult` untouched, or
     /// every relaunch would navigate straight into whatever capture the user last had open. The
@@ -169,5 +286,65 @@ struct MediaImportTests {
         try await model.update(capture.session)
 
         #expect(model.pendingResult == nil)
+    }
+}
+
+private struct FixedPhotoPlanner: PhotoPlanning {
+    let result: Result<FrozenPhotoPlan, PhotoPlanningError>
+
+    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
+        try result.get()
+    }
+}
+
+private actor PausedPhotoPlanner: PhotoPlanning {
+    private var waitingForPlan: CheckedContinuation<FrozenPhotoPlan, Never>?
+    private var waitingForStart: CheckedContinuation<Void, Never>?
+
+    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
+        await withCheckedContinuation { continuation in
+            waitingForPlan = continuation
+            waitingForStart?.resume()
+            waitingForStart = nil
+        }
+    }
+
+    func waitUntilStarted() async {
+        guard waitingForPlan == nil else { return }
+        await withCheckedContinuation { waitingForStart = $0 }
+    }
+
+    func finish(with plan: FrozenPhotoPlan) {
+        waitingForPlan?.resume(returning: plan)
+        waitingForPlan = nil
+    }
+}
+
+private actor PausedPhotoStaging {
+    private var first = true
+    private var staging: CheckedContinuation<Void, Never>?
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func stage(_ store: PhotoSourceStore, images: [CGImage]) async throws -> SavedPhotoSource {
+        let source = try store.stagePhotos(images)
+        if first {
+            first = false
+            await withCheckedContinuation { continuation in
+                staging = continuation
+                waiter?.resume()
+                waiter = nil
+            }
+        }
+        return source
+    }
+
+    func waitUntilPaused() async {
+        guard staging == nil else { return }
+        await withCheckedContinuation { waiter = $0 }
+    }
+
+    func resume() {
+        staging?.resume()
+        staging = nil
     }
 }

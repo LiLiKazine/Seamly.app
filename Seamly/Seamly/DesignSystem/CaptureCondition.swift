@@ -174,10 +174,33 @@ nonisolated extension CaptureCondition {
             "That video couldn't be read."
         case MediaImporter.ImportError.notEnoughContent:
             "There wasn't enough here to join together."
+        case PhotoPlanningError.insufficientInput:
+            photoSourceMessage(for: .insufficientInput)
+        case PhotoPlanningError.invalidInput:
+            photoSourceMessage(for: .invalidInput)
+        case PhotoPlanningError.disconnected:
+            photoSourceMessage(for: .disconnected)
+        case PhotoPlanningError.unexpected:
+            photoSourceMessage(for: .planning)
         case is KeyframeChromeValidationError:
             "What was saved about this capture doesn't add up, so it can't be rebuilt."
         default:
             unrecognizedMessage(for: error)
+        }
+    }
+
+    static func photoSourceMessage(for failure: PhotoSourceFailure) -> String {
+        switch failure {
+        case .insufficientInput:
+            "Choose at least two overlapping screenshots."
+        case .invalidInput:
+            "Some of the saved images couldn't be read."
+        case .disconnected:
+            "Seamly couldn't connect all the images. Each image needs to overlap the next."
+        case .planning:
+            "The stitch couldn't be planned. You can retry with these images."
+        case .saving:
+            "The stitch couldn't be saved. You can retry with these images."
         }
     }
 

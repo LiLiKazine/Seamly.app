@@ -34,13 +34,18 @@ struct HomeScreen: View {
                 statusRow(capture)
             } else {
                 NavBar(title: "Seamly", subtitle: "Capture beyond the screen", large: true) {
+                    if !model.photoSources.isEmpty {
+                        IconButton(symbol: "list.bullet", label: "Library", action: onLibrary)
+                    }
                     IconButton(symbol: "questionmark.circle", label: "How it works", action: onHelp)
                 }
                 Spacer(minLength: 0)
                 EmptyState(
                     symbol: "plus.viewfinder",
-                    title: "Nothing captured yet",
-                    message: "Record your screen while you scroll another app, and Seamly stitches everything you reveal into one image."
+                    title: model.photoSources.isEmpty ? "Nothing captured yet" : "Source images saved",
+                    message: model.photoSources.isEmpty
+                        ? "Record your screen while you scroll another app, and Seamly stitches everything you reveal into one image."
+                        : "Open Library to stitch your saved images."
                 )
                 Spacer(minLength: 0)
             }
