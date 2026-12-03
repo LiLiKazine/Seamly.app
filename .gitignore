@@ -16,6 +16,10 @@ DerivedData/
 .build/
 .swiftpm/
 
+# Rust workspace and generated Apple bindings
+/Seamly/Rust/target/
+/Seamly/Rust/crates/stitch-bridge/dist/
+
 # CocoaPods / Carthage (not used, but future-proofing)
 Pods/
 Carthage/Build/

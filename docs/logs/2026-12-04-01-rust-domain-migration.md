@@ -33,3 +33,4 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - The current planner can return disconnected layouts. The new rule rejects those layouts for new Photos stitches and preserves readability of existing stitches with gaps.
 - Awaitable business operations and live frame transfer have different lifetime needs. The planned ReplayKit adapter borrows frame pixels within the callback. The Photos comparison between owned bytes and saved inputs remains implementation work.
 - BoltFFI benchmark results were evaluated as bridge measurements. Seamly's own geometry parity and peak memory will be checked with full-resolution inputs.
+- The Rust pixel layer matches the Swift harness on the full-resolution `IMG_1863` to `IMG_1864` pair. Both implementations produce a 640-by-64 profile, a coarse offset of +418 rows, and the same masked overlap accounting.

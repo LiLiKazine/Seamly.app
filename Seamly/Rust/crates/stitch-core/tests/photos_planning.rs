@@ -1,0 +1,265 @@
+use stitch_core::{FrameView, PhotoPlanError, plan_photos};
+
+const WIDTH: usize = 32;
+const HEIGHT: usize = 96;
+
+fn frame(first_row: usize, salt: u32) -> Vec<u8> {
+    let mut data = Vec::new();
+    for y in first_row..first_row + HEIGHT {
+        for x in 0..WIDTH {
+            let mut v = (y * WIDTH + x) as u32 ^ salt;
+            v = (v ^ (v >> 16)).wrapping_mul(0x45d9f3b);
+            v = (v ^ (v >> 16)).wrapping_mul(0x45d9f3b);
+            let luma = (v ^ (v >> 16)) as u8;
+            data.extend([luma, luma, luma, 255]);
+        }
+    }
+    data
+}
+
+fn plan(frames: &[Vec<u8>]) -> Result<stitch_core::FrozenPhotoPlan, PhotoPlanError> {
+    let views: Vec<_> = frames
+        .iter()
+        .map(|f| FrameView::new(f, WIDTH as u32, HEIGHT as u32, WIDTH * 4).unwrap())
+        .collect();
+    plan_photos(&views)
+}
+
+#[test]
+fn shuffled_nontransitive_overlap_recovers_order() {
+    let result = plan(&[frame(110, 0), frame(0, 0), frame(55, 0)]).unwrap();
+    assert_eq!(result.ordered_input_indices, [1, 2, 0]);
+    assert!(!result.order_assumed);
+    assert_eq!(
+        result
+            .seams
+            .iter()
+            .map(|s| (s.from_index, s.dx, s.dy, s.is_low_confidence))
+            .collect::<Vec<_>>(),
+        [(0, 0, 55, false), (1, 0, 55, false)]
+    );
+}
+
+#[test]
+fn picker_order_chain_keeps_every_input() {
+    let result = plan(&[frame(0, 0), frame(55, 0), frame(110, 0)]).unwrap();
+    assert_eq!(result.ordered_input_indices, [0, 1, 2]);
+    assert_eq!(result.seams.len(), 2);
+}
+
+#[test]
+fn oversized_automatic_bars_do_not_prevent_a_connected_plan() {
+    const STATIC_ROWS: usize = 64;
+    const FRAME_ROWS: usize = 128;
+    let with_toolbar = |start| {
+        let mut image = vec![128; STATIC_ROWS * WIDTH * 4];
+        for alpha in image.iter_mut().skip(3).step_by(4) {
+            *alpha = 255;
+        }
+        image.extend_from_slice(&frame(STATIC_ROWS + start, 0)[..STATIC_ROWS * WIDTH * 4]);
+        image
+    };
+    let frames = [with_toolbar(0), with_toolbar(20)];
+    let inputs = frames
+        .each_ref()
+        .map(|image| FrameView::new(image, WIDTH as u32, FRAME_ROWS as u32, WIDTH * 4).unwrap());
+    let result = plan_photos(&inputs).unwrap();
+    assert_eq!(result.seams[0].dy, 20);
+    assert!(
+        result
+            .automatic_bars
+            .iter()
+            .all(|bar| bar.top + bar.bottom <= 64)
+    );
+}
+
+#[test]
+fn continuous_noisy_join_is_flagged_for_review() {
+    // Half of the second image is independent noise; the common scroll still
+    // provides a direction and 76 rows of overlap.
+    let noisy = frame(20, 0)
+        .into_iter()
+        .zip(frame(20, 878))
+        .map(|(content, noise)| ((u16::from(content) + u16::from(noise)) / 2) as u8)
+        .collect();
+    let result = plan(&[frame(0, 0), noisy]).unwrap();
+    assert_eq!(result.ordered_input_indices, [0, 1]);
+    assert_eq!(result.seams[0].dy, 20);
+    assert!(result.seams[0].is_low_confidence);
+}
+
+fn repeated_strip() -> Vec<u8> {
+    // Three crops of the same 8-pixel-wide strip. Repeated tiles give recovery
+    // a plausible shortcut, but its resulting adjacency fails the overlap check.
+    let tiles = [1u32, 1, 0, 3, 0, 3, 1, 0, 3, 0, 0, 1, 2, 1];
+    let mut strip = Vec::new();
+    for tile in tiles {
+        for pixel in 0..64 {
+            let seed = (tile * 64 + pixel).wrapping_mul(0x45d9f3b);
+            let value = (seed ^ (seed >> 16)).wrapping_mul(0x45d9f3b) as u8;
+            strip.extend([value, value, value, 255]);
+        }
+    }
+    strip
+}
+
+#[test]
+fn repeated_content_keeps_a_valid_picker_order_and_marks_the_fallback() {
+    let strip = repeated_strip();
+    let inputs: Vec<_> = [0, 32, 64]
+        .map(|row| FrameView::new(&strip[row * 32..], 8, 48, 32).unwrap())
+        .into();
+    let result = plan_photos(&inputs).unwrap();
+    assert!(result.order_assumed);
+    assert_eq!(result.ordered_input_indices, [0, 1, 2]);
+    assert_eq!(
+        result.seams.iter().map(|s| s.dy).collect::<Vec<_>>(),
+        [32, 32]
+    );
+}
+
+#[test]
+fn isolated_third_image_fails_after_picker_order_fallback() {
+    assert_eq!(
+        plan(&[frame(0, 0), frame(55, 0), frame(3, 182192)]).unwrap_err(),
+        PhotoPlanError::DisconnectedSet
+    );
+}
+
+#[test]
+fn at_least_two_inputs_required() {
+    assert_eq!(
+        plan(&[frame(0, 0)]).unwrap_err(),
+        PhotoPlanError::InsufficientInputs
+    );
+}
+
+#[cfg(target_os = "macos")]
+mod support;
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded Screenshots3 fixtures and macOS Swift"]
+fn collapsing_toolbar_and_low_confidence_join_match_swift_at_full_resolution() {
+    let data: Vec<_> = (1863..=1867).map(support::screenshot3).collect();
+    let views: Vec<_> = data
+        .iter()
+        .map(|f| FrameView::new(f, 1320, 2868, 5280).unwrap())
+        .collect();
+    let result = plan_photos(&views).unwrap();
+    assert_eq!(result.ordered_input_indices, [0, 1, 2, 3, 4]);
+    assert!(!result.order_assumed);
+    // Frozen by the app's StitchAssembler.freezeGeometry (delta 16). The
+    // coarse Swift planner emits 1864 and 1636 for the two middle joins.
+    assert_eq!(
+        result.seams.iter().map(|s| s.dy).collect::<Vec<_>>(),
+        [1873, 1863, 1635, 1201]
+    );
+    let expected_confidence = [0.16031957, 0.56160164, 0.73066363, 0.99248874];
+    for (i, s) in result.seams.iter().enumerate() {
+        assert_eq!(
+            (s.from_index, s.dx, s.is_low_confidence),
+            (i as u32, 0, i == 0)
+        );
+        assert!((s.confidence - expected_confidence[i]).abs() < 1e-5);
+    }
+    let expected = [
+        (193, 431, 0.96453428, 1.),
+        (202, 166, 1., 1.),
+        (193, 166, 0.96453428, 0.98273718),
+        (193, 166, 0.96453428, 0.99659864),
+        (193, 166, 0.99659864, 0.98273718),
+    ];
+    assert_eq!(result.automatic_bars.len(), expected.len());
+    for bar in result.automatic_bars {
+        let (top, bottom, tc, bc) = expected[bar.input_index as usize];
+        assert_eq!((bar.top, bar.bottom), (top, bottom));
+        assert!(
+            (bar.top_confidence - tc).abs() < 1e-6 && (bar.bottom_confidence - bc).abs() < 1e-6
+        );
+    }
+}
+
+#[test]
+fn shuffled_repeated_strip_still_has_a_continuous_chain() {
+    let strip = repeated_strip();
+    for rows in [
+        [0, 64, 32],
+        [32, 0, 64],
+        [32, 64, 0],
+        [64, 0, 32],
+        [64, 32, 0],
+    ] {
+        let inputs = rows.map(|row| FrameView::new(&strip[row * 32..], 8, 48, 32).unwrap());
+        let result = plan_photos(&inputs).unwrap();
+        assert!(!result.order_assumed);
+        let mut expected = [0u32, 1, 2];
+        expected.sort_by_key(|&i| rows[i as usize]);
+        assert_eq!(
+            result.ordered_input_indices, expected,
+            "picker rows {rows:?}"
+        );
+        assert_eq!(
+            result.seams.iter().map(|s| s.dy).collect::<Vec<_>>(),
+            [32, 32]
+        );
+    }
+}
+
+#[test]
+fn a_directional_brightness_advantage_without_shared_content_is_disconnected() {
+    let mut a = frame(0, 1);
+    let mut b = frame(0, 878);
+    for (i, pixel) in a.chunks_exact_mut(4).enumerate() {
+        let value = pixel[0] / 8 + if i / WIDTH >= HEIGHT / 2 { 168 } else { 0 };
+        pixel[..3].fill(value);
+    }
+    for pixel in b.chunks_exact_mut(4) {
+        let value = 222 + pixel[0] / 8;
+        pixel[..3].fill(value);
+    }
+    assert_eq!(plan(&[a, b]).unwrap_err(), PhotoPlanError::DisconnectedSet);
+}
+
+#[test]
+fn different_height_crops_retain_a_common_source_pixel_scale() {
+    let width = 64;
+    let mut strip = Vec::new();
+    for pixel in 0..width * 1550 {
+        let seed = (pixel as u32 ^ 19).wrapping_mul(0x45d9f3b);
+        let seed = (seed ^ (seed >> 16)).wrapping_mul(0x45d9f3b);
+        let value = (seed ^ (seed >> 16)) as u8;
+        strip.extend([value, value, value, 255]);
+    }
+    for (height, dy) in [(900, 650), (450, 1100)] {
+        let inputs = [
+            FrameView::new(&strip, width as u32, 1350, width * 4).unwrap(),
+            FrameView::new(&strip[dy * width * 4..], width as u32, height, width * 4).unwrap(),
+        ];
+        let p = plan_photos(&inputs).unwrap();
+        assert_eq!(p.ordered_input_indices, [0, 1]);
+        assert_eq!(p.seams[0].dy, dy as i32);
+    }
+}
+
+#[test]
+fn short_crop_with_too_few_coarse_rows_is_disconnected() {
+    // Although these two crops share 16 exact source rows, the 28-pixel crop
+    // has fewer than eight observations at the scale of the 7,680-pixel image.
+    let width = 16;
+    let mut strip = Vec::new();
+    for pixel in 0..width * 7692 {
+        let seed = (pixel as u32).wrapping_mul(0x45d9f3b);
+        let seed = (seed ^ (seed >> 16)).wrapping_mul(0x45d9f3b);
+        let value = (seed ^ (seed >> 16)) as u8;
+        strip.extend([value, value, value, 255]);
+    }
+    let inputs = [
+        FrameView::new(&strip, width as u32, 7680, width * 4).unwrap(),
+        FrameView::new(&strip[7664 * width * 4..], width as u32, 28, width * 4).unwrap(),
+    ];
+    assert_eq!(
+        plan_photos(&inputs).unwrap_err(),
+        PhotoPlanError::DisconnectedSet
+    );
+}
