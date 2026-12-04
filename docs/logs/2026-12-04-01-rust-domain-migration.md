@@ -29,6 +29,7 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - Added the [Photos milestone plan](../superpowers/plans/2026-12-04-rust-photos-milestone.md) for the parallel Rust and Swift work.
 - Added the portable `stitch-core` and the Apple-facing `stitch-bridge` crates. The Xcode app and broadcast extension link the generated Swift package.
 - The Photos picker stages images in selection order. The Library offers retry for a saved source set and shows the resulting Stitch once its manifest is published. Swift uses the existing session format to render and repair the result.
+- Drafted the [saved Stitch and join repair design](../superpowers/specs/2026-12-04-rust-stitch-repair-design.md) for the next cutover.
 
 ## What was discovered
 
@@ -49,3 +50,4 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 | `ab64dec` | Document the migration and Photos milestone. |
 | `1422684` | Implement and verify the portable planner. |
 | `feat(photos): route imports through the Rust planner` | Connect the typed bridge, durable source storage, and Library retry. |
+| `docs(stitch): draft the Rust repair cutover` | Record the chosen follow-up approach and its draft compatibility contract. |
