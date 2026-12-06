@@ -2,7 +2,7 @@
 
 ## Intent
 
-Move Seamly's product and image-processing logic from Swift to Rust and organize it around recording and stitching. The iOS app comes first. The same core should eventually serve other platforms and a standalone CLI. Existing stitches, repairs, and normal iOS workflows carry forward.
+Move Seamly's product and image-processing logic from Swift to Rust and organize it around recording and stitching. The iOS app comes first. The same core should eventually serve other platforms and a standalone CLI. Normal iOS workflows carry forward. Seamly is pre-release, so data from earlier builds is disposable in future milestones.
 
 ## Approaches
 
@@ -37,7 +37,7 @@ The [Seamly domain glossary](../../domain-glossary.md) is the source of truth fo
 | Area | Owns |
 |---|---|
 | **Acquisition** | Broadcast lifecycle, saved recordings, and source image sets in selection or extraction order. It owns frame selection, safety cue decisions, checkpointing and finalization, and source video cleanup after an interruption or the first saved stitch. |
-| **Stitching** | Takes a saved source image set and determines stitch order and geometry. A saved stitch owns its ID, frozen seams, measured bars, user overrides, and trim. It also preserves gaps in existing stitches that already have them. It validates changes to its own geometry and keeps access to the input images. |
+| **Stitching** | Takes a saved source image set and determines stitch order and geometry. A saved stitch owns its ID, frozen seams, measured bars, user overrides, and trim. It also preserves any gaps recorded in the saved geometry. It validates changes to its own geometry and keeps access to the input images. |
 | **Application workflows** | Coordinate imports, retrying a stitch with the saved images, saving stitches, guided repair, and export through storage and media interfaces. Library presents item types and statuses drawn from those workflows. Review presents a stitch. |
 
 SwiftUI owns presentation state, navigation, zoom, gesture handling, accessibility, and localized wording. Thin Swift adapters remain responsible for Apple capabilities after the migration. They handle ReplayKit callbacks and buffer access, Photos selection and permissions, decoding via ImageIO and AVFoundation, Photos and clipboard destinations, the share sheet, system feedback, and App Group directory lookup and notification delivery.
@@ -85,7 +85,7 @@ Use BoltFFI's Apple packaging command to generate the XCFramework and Swift pack
 
 ## Shared contract
 
-- Keep the existing `stitch-session.keyframe-chrome.v1` format and `sessions/<UUID>/` layout through the cutover. Preserve date and UUID encoding, frame identity and color information, raw BGRA and currently supported encoded keyframes, and atomic manifest updates. Recording checkpoints and editable stitches become separate Rust types mapped to the existing disk representation. Compatibility covers stitches the current Swift app can read.
+- The completed Photos milestone kept the `stitch-session.keyframe-chrome.v1` format and `sessions/<UUID>/` layout. Future slices may change the format or layout without migrating data from earlier builds. In each build, Swift and Rust must agree on their shared files and preserve frame identity, color information, and atomic saves. Recording checkpoints and editable Stitches have separate domain types.
 - Broadcast and Photos try to recover order from overlap and fall back to input order if recovery cannot form one chain. Successful fallback plans mark the order as assumed. Video trusts decode order. New stitches require a continuous chain regardless of the order strategy. A finalized recording imports at most once, and a failed import of a finalized recording can be retried. A recording still in progress stays available to the extension. While the existing keyframe-only broadcast path is in use, preserve its interrupted-session pickup behavior.
 - Preserve stored seams, gaps, and bar edits. Import refines geometry once. Preview and export render the saved result, including any subsequent repair, without running seam refinement again.
 

@@ -30,6 +30,7 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - Added the portable `stitch-core` and the Apple-facing `stitch-bridge` crates. The Xcode app and broadcast extension link the generated Swift package.
 - The Photos picker stages images in selection order. The Library offers retry for a saved source set and shows the resulting Stitch once its manifest is published. Swift uses the existing session format to render and repair the result.
 - Drafted the [saved Stitch and join repair design](../superpowers/specs/2026-12-04-rust-stitch-repair-design.md) for the next cutover.
+- Recorded the approved save-time version check and added the [Stitch repair implementation plan](../superpowers/plans/2026-12-06-rust-stitch-repair.md).
 
 ## What was discovered
 
@@ -42,6 +43,7 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - A disconnected Photos selection remained retryable in the Library after relaunch on iOS 26.5. A connected selection of three full-resolution screenshots produced a visible Stitch. Workflow tests also cover interruption after save, a retry after save failure, and concurrent saves from two windows.
 - A Library retry sends its result to the source screen that initiated it. Leaving that screen cancels presentation. The Stitch stays saved if its manifest was already published.
 - Converting a toolbar estimate from sampled rows to pixels can add padding that makes it exceed the permitted frame area. The planner omits that estimate when its fallback also exceeds the limit, so the connected Stitch can be saved.
+- Seamly is pre-release, so the repair milestone can start with fresh app data. Swift and Rust still share a storage contract within the same build while Swift publishes new Stitches and Rust opens and repairs them.
 
 ## Commits
 
@@ -51,3 +53,4 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 | `1422684` | Implement and verify the portable planner. |
 | `feat(photos): route imports through the Rust planner` | Connect the typed bridge, durable source storage, and Library retry. |
 | `docs(stitch): draft the Rust repair cutover` | Record the chosen follow-up approach and its draft compatibility contract. |
+| `docs(stitch): plan the Rust repair milestone` | Record the same-build storage contract and plan the open-and-repair cutover. |
