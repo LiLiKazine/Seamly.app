@@ -41,15 +41,19 @@ struct ReviewScreen: View {
 
     var body: some View {
         Group {
-            if let capture, let proxy = capture.proxy, capture.phase == .ready {
+            // Any proxy that is not a failure is shown — including the previous one while a newer
+            // saved version re-assembles (`.processing`), so a fresh open that found another
+            // window's repair does not blank the screen. A failed render has no honest picture.
+            if let capture, let proxy = capture.proxy, !Self.isFailed(capture.phase) {
                 if layout.isRegular {
                     regular(capture, proxy)
                 } else {
                     compact(capture, proxy)
                 }
             } else {
-                // Deleted out from under this screen, or still stitching. Either way there is
-                // nothing to review; Home is where the state of a capture is reported.
+                // Deleted out from under this screen, still stitching with no picture yet, or
+                // failed. Either way there is nothing to review; Home is where the state of a
+                // capture is reported.
                 VStack(spacing: 0) {
                     NavBar(title: "Review", backLabel: "Home", onBack: onBack)
                     EmptyState(
@@ -64,6 +68,11 @@ struct ReviewScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SeamlyColor.paper)
         .task(id: captureID) { await openFresh() }
+    }
+
+    private static func isFailed(_ phase: Capture.Phase) -> Bool {
+        if case .failed = phase { return true }
+        return false
     }
 
     /// Load the capture fresh through Rust. `CaptureModel.openStitch` adopts the saved version
@@ -173,11 +182,12 @@ struct ReviewScreen: View {
                         .accessibilityIdentifier("open-repair")
                 }
             }
-            openFailure
-                .padding(.horizontal, SeamlySpace.gutterCompact)
-                .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, SeamlySpace.gutterCompact)
             .frame(minHeight: 52)
+            openFailure
+                .padding(.horizontal, SeamlySpace.gutterCompact)
+                .padding(.bottom, SeamlySpace.s3)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

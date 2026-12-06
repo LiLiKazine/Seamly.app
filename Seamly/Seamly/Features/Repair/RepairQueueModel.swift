@@ -43,6 +43,10 @@ final class RepairQueueModel {
 
     /// The snapshot the queue is answering against; `nil` until Rust has opened the Stitch.
     private var opened: OpenedStitch?
+    /// The Rust open in flight, shared by every `load()` that needs it, so a load fired by a
+    /// position change while the Stitch is still opening (the view's `.task(id:)`) joins it
+    /// instead of opening a second time.
+    private var openTask: Task<OpenedStitch, any Error>?
     /// Whether Rust has opened the Stitch. Nothing on screen is actionable before this.
     var isOpen: Bool { opened != nil }
 
@@ -91,11 +95,16 @@ final class RepairQueueModel {
         alignment = nil
 
         if opened == nil {
+            let model = self.model, captureID = self.captureID
+            let pending = openTask ?? Task { try await model.openStitch(captureID) }
+            openTask = pending
             do {
-                let snapshot = try await model.openStitch(captureID)
+                let snapshot = try await pending.value
+                if openTask == pending { openTask = nil }
                 guard token == loadToken else { return }
-                adoptOpened(snapshot)
+                if opened == nil { adoptOpened(snapshot) }
             } catch {
+                if openTask == pending { openTask = nil }
                 guard token == loadToken else { return }
                 // The model logged the raw error; this is the sentence a person can read.
                 loadError = CaptureCondition.message(for: error)
@@ -133,30 +142,62 @@ final class RepairQueueModel {
 
     /// Take a freshly opened snapshot as the queue's version: its findings, and where to start.
     ///
-    /// The start is matched by target identity. If that finding is gone — answered in another
-    /// window since the user tapped it — the queue starts at the first finding the fresh
-    /// snapshot has, rather than acting on a number that now means something else.
+    /// The start is matched by target identity. A bars finding whose uncertain edges changed is
+    /// still the same frame's question, so it is matched by keyframe second. If the finding is
+    /// gone — answered in another window since the user tapped it — the queue starts at the
+    /// first finding the fresh snapshot has, rather than acting on a number that now means
+    /// something else.
     private func adoptOpened(_ snapshot: OpenedStitch) {
         opened = snapshot
         let placement = Compositor(refinementDelta: 0).placement(snapshot.session)
         findings = CaptureFindings.all(in: snapshot.session, placement: placement)
-        position = startTarget.flatMap { target in findings.firstIndex { $0.target == target } } ?? 0
+        position = startTarget.flatMap(startIndex(for:)) ?? 0
+    }
+
+    private func startIndex(for target: Finding.Target) -> Int? {
+        if let exact = findings.firstIndex(where: { $0.target == target }) { return exact }
+        guard case .chrome(let keyframeID, _) = target else { return nil }
+        return findings.firstIndex { finding in
+            if case .chrome(keyframeID, _) = finding.target { return true }
+            return false
+        }
     }
 
     /// Discard every pending answer and open the Stitch again from Rust — the way out of a stale
     /// queue. Starts on the finding the user was looking at, if the latest version still has it.
+    ///
+    /// `position` is left for `adoptOpened` to set, once: resetting it here as well would fire the
+    /// view's `.task(id: position)` mid-open for nothing.
     func reopen() async {
         startTarget = current?.target ?? startTarget
         opened = nil
         findings = []
-        position = 0
         answered = []
-        editedDy = [:]
-        editedChrome = [:]
-        editedEdges = [:]
+        discardPendingAnswers()
         isStale = false
         saveError = nil
         await load()
+    }
+
+    /// Leave the queue: save the held answers, or — when the queue is stale and cannot save —
+    /// drop them without calling Rust. Returns `true` when the caller may close.
+    ///
+    /// A stale queue has nothing it could save; refusing to close would trap the user behind the
+    /// conflict alert. An I/O failure is different: a retry can succeed, so it still goes
+    /// through `commit()` and keeps the answers when that fails.
+    func close() async -> Bool {
+        if isStale {
+            discardPendingAnswers()
+            return true
+        }
+        return await commit()
+    }
+
+    /// Forget every answer not yet saved.
+    func discardPendingAnswers() {
+        editedDy = [:]
+        editedChrome = [:]
+        editedEdges = [:]
     }
 
     // MARK: - Answering a seam

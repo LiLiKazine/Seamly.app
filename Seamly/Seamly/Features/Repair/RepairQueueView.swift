@@ -57,7 +57,7 @@ struct RepairQueueView: View {
                 subtitle: queue.isOpen ? "\(queue.answeredCount) of \(queue.findings.count) answered" : nil
             ) {
                 IconButton(symbol: "xmark", label: "Close") {
-                    Task { if await queue.commit() { onClose() } }
+                    Task { if await queue.close() { onClose() } }
                 }
             }
 
@@ -104,9 +104,14 @@ struct RepairQueueView: View {
             )
         ) {
             // A stale queue can only go on by reopening, so the way out sits beside the sentence
-            // that asks for it. Reopening discards the answers made on the older version.
+            // that asks for it. Reopening discards the answers made on the older version; so does
+            // closing, which a stale queue allows without a save (`RepairQueueModel.close()`).
             if queue.isStale {
                 Button("Reopen") { Task { await queue.reopen() } }
+                Button("Discard and close", role: .destructive) {
+                    queue.discardPendingAnswers()
+                    onClose()
+                }
                 Button("Not now", role: .cancel) {}
             } else {
                 Button("OK", role: .cancel) {}
@@ -205,7 +210,7 @@ struct RepairQueueView: View {
             // nothing. Offering a control that does nothing is worse than offering none.
             onNudge: finding.kind == .seam ? { queue.nudge($0) } : nil,
             onAccept: { accept(finding) },
-            onSkipAll: { Task { if await queue.commit() { onClose() } } }
+            onSkipAll: { Task { if await queue.close() { onClose() } } }
         ) {
             manualPath(finding)
         }

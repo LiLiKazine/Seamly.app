@@ -421,6 +421,28 @@ struct RepairQueueModelTests {
         #expect(fixture.service.applies == 0)
     }
 
+    /// A bars finding is the same frame's question even when its uncertain edges changed since
+    /// the marker was tapped; it is matched by keyframe before falling back to the first finding.
+    @Test func aBarsTargetWhoseEdgesChangedStillStartsOnItsFrame() async throws {
+        let fixture = try await makeCapture(chromeUncertainOn: [0, 1])
+        let kf1 = fixture.keyframes[1].id
+        let tapped = try #require(fixture.capture?.findings.first {
+            if case .chrome(kf1, _) = $0.target { return true }
+            return false
+        })
+        #expect(tapped.target == .chrome(keyframeID: kf1, edges: [.top, .bottom]))
+
+        // Elsewhere, kf1's bottom edge gets a value; the window's cached capture does not know.
+        var changed = try fixture.manifest()
+        changed.setChromeOverride(0, for: .bottom, keyframeID: kf1)
+        try SessionStore(containerURL: fixture.container).writeManifest(changed)
+
+        let queue = await openQueue(fixture, at: tapped.target)
+        #expect(queue.findings.count == 2)
+        #expect(queue.position == 1)
+        #expect(queue.current?.target == .chrome(keyframeID: kf1, edges: [.top]))
+    }
+
     // MARK: - Failures
 
     /// A failed write keeps every pending answer, says so, and a retry saves them.
@@ -482,6 +504,7 @@ struct RepairQueueModelTests {
         #expect(try fixture.manifest() == savedByA)
 
         await queueB.reopen()
+        #expect(serviceB.opens == 2, "reopening opens the Stitch once")
         #expect(!queueB.isStale)
         #expect(!queueB.hasPendingEdits, "reopening discards the answers made on the old version")
         #expect(queueB.saveError == nil)
@@ -495,6 +518,60 @@ struct RepairQueueModelTests {
         #expect(final.seams.map(\.provisionalDy) == [150, 175])
         let flags = final.seams.map(\.isLowConfidence)
         #expect(flags == [false, false])
+    }
+
+    /// A stale queue cannot save, so leaving it must not be blocked behind the conflict alert:
+    /// `close()` drops the answers and lets the screen go, without a Rust call.
+    @Test func aStaleQueueCanBeClosedWithoutSaving() async throws {
+        let fixture = try await makeCapture(flagged: [0])
+        let (windowB, serviceB) = await fixture.secondWindow()
+        let queueB = RepairQueueModel(captureID: fixture.id, model: windowB, start: .join(0))
+        await queueB.load()
+        queueB.setDy(170)
+
+        let queueA = await openQueue(fixture, at: .join(0))
+        queueA.setDy(150)
+        #expect(await queueA.commit())
+        let savedByA = try fixture.manifest()
+
+        #expect(await queueB.commit() == false)
+        #expect(queueB.isStale)
+        #expect(serviceB.applies == 1)
+
+        #expect(await queueB.close(), "a stale queue may always be left")
+        #expect(serviceB.applies == 1, "closing a stale queue makes no Rust call")
+        #expect(!queueB.hasPendingEdits)
+        #expect(try fixture.manifest() == savedByA)
+    }
+
+    /// An I/O failure is not stale: closing still tries to save, and keeps the answers if it fails.
+    @Test func closingAfterAFailedWriteStillTriesToSave() async throws {
+        let fixture = try await makeCapture(flagged: [0])
+        let queue = await openQueue(fixture, at: .join(0))
+        queue.setDy(150)
+        fixture.service.failNextApply(with: .writeFailed(detail: "disk full"))
+        #expect(await queue.close() == false)
+        #expect(queue.hasPendingEdits)
+        #expect(await queue.close())
+        #expect(fixture.service.applies == 2)
+        #expect(try fixture.manifest().seams[0].provisionalDy == 150)
+    }
+
+    /// The view's `.task(id: position)` can fire a `load()` while a reopen is still opening; it
+    /// must join that open rather than start a second one.
+    @Test func aLoadDuringReopenJoinsTheOpenInFlight() async throws {
+        let fixture = try await makeCapture(flagged: [0, 1])
+        let queue = await openQueue(fixture, at: .join(1))
+        #expect(fixture.service.opens == 1)
+
+        let reopening = Task { await queue.reopen() }
+        while queue.isOpen { await Task.yield() }
+        await queue.load()
+        await reopening.value
+
+        #expect(fixture.service.opens == 2, "one open for the reopen, none for the load that joined it")
+        #expect(queue.current?.target == .join(1))
+        #expect(queue.alignment != nil)
     }
 }
 
