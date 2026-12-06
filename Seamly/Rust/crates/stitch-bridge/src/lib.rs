@@ -1,4 +1,8 @@
 mod planning_worker;
+mod stitch_service;
+mod worker;
+
+pub use stitch_service::*;
 
 use boltffi::*;
 use std::fs::File;

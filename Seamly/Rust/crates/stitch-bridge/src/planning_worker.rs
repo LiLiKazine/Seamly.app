@@ -1,16 +1,12 @@
 use crate::BridgePlanningError;
-use futures_channel::oneshot;
+use crate::worker::Worker;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::sync::{OnceLock, mpsc};
-use std::thread;
-
-type Job = Box<dyn FnOnce() + Send>;
 
 // One FIFO worker per process bounds simultaneous full-resolution image sets.
-static QUEUE: OnceLock<Result<mpsc::Sender<Job>, std::io::Error>> = OnceLock::new();
+static WORKER: Worker = Worker::new("photo-planning");
 
 pub(super) async fn run<T: Send + 'static>(
     cancelled: Arc<AtomicBool>,
@@ -19,47 +15,28 @@ pub(super) async fn run<T: Send + 'static>(
     if cancelled.load(Ordering::Acquire) {
         return Err(BridgePlanningError::Cancelled);
     }
-    let queue = QUEUE
-        .get_or_init(|| {
-            let (sender, receiver) = mpsc::channel::<Job>();
-            thread::Builder::new()
-                .name("photo-planning".into())
-                .spawn(move || {
-                    for job in receiver {
-                        // A panicking job drops its response channel. Keep the worker available for retries.
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                    }
-                })?;
-            Ok(sender)
-        })
-        .as_ref()
-        .map_err(|_| BridgePlanningError::Unexpected)?;
-    let (reply, result) = oneshot::channel();
-    queue
-        .send(Box::new(move || {
-            if reply.is_canceled() {
-                return;
+    WORKER
+        .run(move || {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(BridgePlanningError::Cancelled);
             }
-            let result = if cancelled.load(Ordering::Acquire) {
+            let value = compute();
+            // A plan has no side effects, so a caller that left gets Cancelled, not the plan.
+            if cancelled.load(Ordering::Acquire) {
                 Err(BridgePlanningError::Cancelled)
             } else {
-                let value = compute();
-                if cancelled.load(Ordering::Acquire) {
-                    Err(BridgePlanningError::Cancelled)
-                } else {
-                    value
-                }
-            };
-            let _ = reply.send(result);
-        }))
-        .map_err(|_| BridgePlanningError::Unexpected)?;
-    result.await.map_err(|_| BridgePlanningError::Unexpected)?
+                value
+            }
+        })
+        .await
+        .map_err(|_| BridgePlanningError::Unexpected)?
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::PhotoPlanRequest;
+    use std::sync::mpsc;
     use std::thread;
 
     #[test]

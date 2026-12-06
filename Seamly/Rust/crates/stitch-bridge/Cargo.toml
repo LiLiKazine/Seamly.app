@@ -9,6 +9,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 stitch-core = { path = "../stitch-core" }
+stitch-store = { path = "../stitch-store" }
 boltffi = { version = "=0.32.1", default-features = false }
 futures-channel = "0.3"
 

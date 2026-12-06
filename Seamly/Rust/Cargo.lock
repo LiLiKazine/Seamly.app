@@ -503,6 +503,7 @@ dependencies = [
  "futures-channel",
  "futures-executor",
  "stitch-core",
+ "stitch-store",
 ]
 
 [[package]]
