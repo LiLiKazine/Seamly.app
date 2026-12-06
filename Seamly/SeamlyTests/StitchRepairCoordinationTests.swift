@@ -53,7 +53,7 @@ struct StitchRepairCoordinationTests {
 
     @Test func staleRevisionAndEveryServiceErrorReadAsPlainEnglish() {
         #expect(CaptureCondition.message(for: StitchServiceError.staleRevision)
-                == "This capture changed in another window. Reopen it to review the latest version.")
+                == "This Stitch changed in another window. Reopen it to review the latest version.")
         let secret = "SECRET-DETAIL-\(UUID().uuidString)"
         let errors: [StitchServiceError] = [
             .notFound, .staleRevision, .readFailed(detail: secret), .unreadable(detail: secret),

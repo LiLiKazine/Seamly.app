@@ -512,7 +512,7 @@ struct RepairQueueModelTests {
         #expect(savedByA.seams[0].provisionalDy == 150)
 
         #expect(await queueB.commit() == false)
-        #expect(queueB.saveError == "This capture changed in another window. Reopen it to review the latest version.")
+        #expect(queueB.saveError == "This Stitch changed in another window. Reopen it to review the latest version.")
         #expect(queueB.isStale)
         #expect(queueB.hasPendingEdits)
         #expect(try fixture.manifest() == savedByA, "the first save must stand")
@@ -521,7 +521,7 @@ struct RepairQueueModelTests {
         queueB.clearSaveError()
         #expect(await queueB.commit() == false)
         #expect(serviceB.applies == 1, "a stale queue must not submit again without reopening")
-        #expect(queueB.saveError == "This capture changed in another window. Reopen it to review the latest version.")
+        #expect(queueB.saveError == "This Stitch changed in another window. Reopen it to review the latest version.")
         #expect(try fixture.manifest() == savedByA)
 
         await queueB.reopen()

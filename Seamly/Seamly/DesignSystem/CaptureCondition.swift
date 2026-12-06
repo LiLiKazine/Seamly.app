@@ -193,13 +193,14 @@ nonisolated extension CaptureCondition {
     }
 
     /// Rust's saved-Stitch failures. `detail` is diagnostic text for `Diagnostics` and is never
-    /// shown. "Stitch" is the code's noun; on screen the object is a *capture*, as everywhere else.
+    /// shown. On screen the object is a *capture*, as everywhere else — except the stale-revision
+    /// sentence, whose wording is mandated verbatim by the repair plan.
     private static func stitchServiceMessage(for error: StitchServiceError) -> String {
         switch error {
         case .notFound:
             "This capture is no longer available."
         case .staleRevision:
-            "This capture changed in another window. Reopen it to review the latest version."
+            "This Stitch changed in another window. Reopen it to review the latest version."
         case .readFailed, .unreadable:
             "What was saved about this capture couldn't be read."
         case .invalidRepair:
