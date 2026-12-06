@@ -4,16 +4,25 @@ import Observation
 import StitchKit
 
 /// The queue's state: which finding is on screen, what the user has answered but not yet saved,
-/// and the one write at the end.
+/// and the one save at the end.
+///
+/// The queue works on one saved version of the Stitch: the snapshot Rust opened when the queue
+/// loaded. Its findings, its join bounds and the revision a save is made against all come from
+/// that snapshot, never from the window's cached capture — another window may have repaired the
+/// Stitch since that capture was listed. The save goes `RepairQueueModel` → `CaptureModel.applyRepair`
+/// → Rust `stitch-store`, as one batch.
 ///
 /// Off the view because the commit is the delicate part. An edit that did not survive to disk
 /// must never be reported as saved — `DECISIONS.md [B4]` is that class of bug on the import
-/// path, and `CaptureModel.update(_:)` throws precisely so this can surface it.
+/// path, and `applyRepair` throws precisely so this can surface it.
 @MainActor
 @Observable
 final class RepairQueueModel {
     let captureID: UUID
     private let model: CaptureModel
+    /// The finding the user asked to start on, by identity. Numbers are not stable across
+    /// versions: a finding answered in another window renumbers every one after it.
+    private var startTarget: Finding.Target?
 
     private(set) var findings: [Finding] = []
     var position: Int = 0
@@ -26,10 +35,20 @@ final class RepairQueueModel {
     /// just looking at and might retry against.
     private(set) var saveError: String?
     private(set) var busy = false
+    /// Another window saved this Stitch after the queue opened it, and Rust refused the queue's
+    /// save. Nothing more is submitted until the user reopens — Rust never merges two sets of
+    /// answers, and resubmitting the same batch against the same old revision would only be
+    /// refused again.
+    private(set) var isStale = false
 
-    /// Answers held until the queue finishes. Committed once, because a chrome change moves
-    /// every position below it and a per-answer commit would re-composite — seconds on a long
-    /// capture — between two questions.
+    /// The snapshot the queue is answering against; `nil` until Rust has opened the Stitch.
+    private var opened: OpenedStitch?
+    /// Whether Rust has opened the Stitch. Nothing on screen is actionable before this.
+    var isOpen: Bool { opened != nil }
+
+    /// Answers held until the queue finishes. Saved once, because a chrome change moves every
+    /// position below it and a per-answer save would re-composite — seconds on a long capture —
+    /// between two questions.
     private var editedDy: [Int: Int] = [:]
     private var editedChrome: [UUID: ChromeInsets] = [:]
     /// The edges the user has actually answered. `editedChrome` cannot serve: it holds a whole
@@ -45,26 +64,25 @@ final class RepairQueueModel {
     /// load must not overwrite what the second visit (and a drag on top of it) produced.
     private var loadToken = 0
 
-    init(captureID: UUID, model: CaptureModel, startAt: Int) {
+    init(captureID: UUID, model: CaptureModel, start: Finding.Target?) {
         self.captureID = captureID
         self.model = model
-        let findings = model.captures.first { $0.id == captureID }?.findings ?? []
-        self.findings = findings
-        self.position = findings.firstIndex { $0.n == startAt } ?? 0
+        self.startTarget = start
     }
 
     var current: Finding? { findings.indices.contains(position) ? findings[position] : nil }
     var answeredCount: Int { answered.count }
     var hasPendingEdits: Bool { !editedDy.isEmpty || !editedChrome.isEmpty }
 
-    private var session: StitchSession? {
-        model.captures.first { $0.id == captureID }?.session
-    }
+    /// The saved session the queue's answers are made against.
+    private var session: StitchSession? { opened?.session }
 
     // MARK: - Loading
 
-    /// The single load path. Every exit sets either `loadError` or the pair of `frames` and
-    /// `alignment` — it never leaves the screen on a spinner with nothing in flight to end it.
+    /// The single load path. The first call opens the Stitch through Rust; every later call —
+    /// paging between findings — only loads the current finding's frames, and never reopens.
+    /// Every exit sets either `loadError` or the pair of `frames` and `alignment` — it never
+    /// leaves the screen on a spinner with nothing in flight to end it.
     func load() async {
         loadToken += 1
         let token = loadToken
@@ -72,10 +90,19 @@ final class RepairQueueModel {
         frames = nil
         alignment = nil
 
-        guard let session else {
-            loadError = CaptureCondition.message(for: CaptureModel.CaptureError.notFound)
-            return
+        if opened == nil {
+            do {
+                let snapshot = try await model.openStitch(captureID)
+                guard token == loadToken else { return }
+                adoptOpened(snapshot)
+            } catch {
+                guard token == loadToken else { return }
+                // The model logged the raw error; this is the sentence a person can read.
+                loadError = CaptureCondition.message(for: error)
+                return
+            }
         }
+
         guard let finding = current else {
             loadError = CaptureCondition.nothingToLineUpMessage
             return
@@ -83,14 +110,15 @@ final class RepairQueueModel {
         // Only a seam has frames to load. Bars and gaps answer against the proxy.
         guard case .join(let joinIndex) = finding.target else { return }
 
-        var next = JoinAlignment(session: session, joinIndex: joinIndex)
-        // Carry an unsaved edit across a move between findings, so paging away and back does
-        // not silently discard the user's work.
-        if let dy = editedDy[joinIndex] { next?.setDy(dy) }
-        guard let resolved = next else {
+        guard let join = opened?.joins.first(where: { $0.fromIndex == joinIndex }) else {
             loadError = CaptureCondition.joinNotDescribedMessage
             return
         }
+        var resolved = JoinAlignment(join: join)
+        // Carry an unsaved edit across a move between findings, so paging away and back does
+        // not silently discard the user's work. An answer that kept the saved offset is left
+        // as it was, unclamped, for the same reason the alignment starts unclamped.
+        if let dy = editedDy[joinIndex], dy != join.dy { resolved.setDy(dy) }
         do {
             let loaded = try await model.joinFrames(captureID, joinIndex: joinIndex)
             guard token == loadToken else { return }
@@ -101,6 +129,34 @@ final class RepairQueueModel {
             // The model logged the raw error; this is the sentence a person can read.
             loadError = CaptureCondition.message(for: error)
         }
+    }
+
+    /// Take a freshly opened snapshot as the queue's version: its findings, and where to start.
+    ///
+    /// The start is matched by target identity. If that finding is gone — answered in another
+    /// window since the user tapped it — the queue starts at the first finding the fresh
+    /// snapshot has, rather than acting on a number that now means something else.
+    private func adoptOpened(_ snapshot: OpenedStitch) {
+        opened = snapshot
+        let placement = Compositor(refinementDelta: 0).placement(snapshot.session)
+        findings = CaptureFindings.all(in: snapshot.session, placement: placement)
+        position = startTarget.flatMap { target in findings.firstIndex { $0.target == target } } ?? 0
+    }
+
+    /// Discard every pending answer and open the Stitch again from Rust — the way out of a stale
+    /// queue. Starts on the finding the user was looking at, if the latest version still has it.
+    func reopen() async {
+        startTarget = current?.target ?? startTarget
+        opened = nil
+        findings = []
+        position = 0
+        answered = []
+        editedDy = [:]
+        editedChrome = [:]
+        editedEdges = [:]
+        isStale = false
+        saveError = nil
+        await load()
     }
 
     // MARK: - Answering a seam
@@ -152,44 +208,63 @@ final class RepairQueueModel {
         return await commit()
     }
 
-    /// Write every held answer, once. Returns `true` when the caller may close — either the
-    /// write succeeded or there was nothing to write.
+    /// Save every held answer as one batch. Returns `true` when the caller may close — either
+    /// the save succeeded or there was nothing to save.
+    ///
+    /// A join the user looked at and left where it was is sent as `.confirm`, so Rust keeps the
+    /// exact stored offset (even one outside the drag bounds) and clears its flag; a moved one as
+    /// `.adjust`. Each answered bar sends both edges, top then bottom.
+    ///
+    /// Pending answers are cleared only after Rust reports the save. A refused stale revision
+    /// marks the queue stale; any other failure keeps the answers for a retry.
     func commit() async -> Bool {
         guard hasPendingEdits else { return true }
-        guard var session else {
-            // The capture disappeared out from under this screen while edits were pending.
-            // This drop is not silent: it reads like any other failed save.
+        guard !isStale else {
+            // Resubmitting would be refused again; the only way on is to reopen.
+            saveError = CaptureCondition.message(for: StitchServiceError.staleRevision)
+            return false
+        }
+        guard let opened else {
+            // Unreachable: an answer needs a finding, and findings exist only once opened.
             saveError = CaptureCondition.message(for: CaptureModel.CaptureError.notFound)
             return false
         }
-        busy = true
-        defer { busy = false }
 
+        var batch = StitchRepairBatch()
         for (joinIndex, dy) in editedDy {
-            guard let i = session.seams.firstIndex(where: { $0.fromIndex == joinIndex }) else {
-                // Unreachable: `editedDy` is only set where a `JoinAlignment` exists, and its
-                // init requires the seam. Skipping this one edit is the least-bad response to
-                // manifest data we did not expect — better than discarding the whole batch.
+            guard let join = opened.joins.first(where: { $0.fromIndex == joinIndex }) else {
+                // Unreachable: `editedDy` is only set where a `JoinAlignment` was built from this
+                // snapshot's joins, and the snapshot only changes after a successful save clears
+                // `editedDy`.
                 continue
             }
-            session.seams[i].provisionalDy = dy
-            // The user has now looked at this join with their own eyes. Leaving it flagged
-            // would re-raise a finding over a join they just answered.
-            session.seams[i].isLowConfidence = false
+            batch.joins[StitchRepairBatch.JoinKey(upper: join.upper, lower: join.lower)] =
+                dy == join.dy ? .confirm : .adjust(dy)
         }
         for (keyframeID, insets) in editedChrome {
-            session.setChromeOverride(insets.top, for: .top, keyframeID: keyframeID)
-            session.setChromeOverride(insets.bottom, for: .bottom, keyframeID: keyframeID)
+            batch.bars[keyframeID] = StitchRepairBatch.BarAnswer(top: insets.top, bottom: insets.bottom)
         }
 
+        saveError = nil
+        busy = true
+        defer { busy = false }
         do {
-            try await model.update(session)
+            let saved = try await model.applyRepair(captureID, revision: opened.revision, batch: batch)
             editedDy.removeAll()
             editedChrome.removeAll()
+            editedEdges.removeAll()
+            // The saved version is now the queue's: its revision for any later save, its joins
+            // and chrome for what the controls show. The findings stay as they are, so the
+            // queue's position and count do not jump under the user.
+            self.opened = saved
             return true
+        } catch StitchServiceError.staleRevision {
+            isStale = true
+            saveError = CaptureCondition.message(for: StitchServiceError.staleRevision)
+            return false
         } catch {
             // The model logged the raw error; this is the sentence a person can read. The
-            // edits stay held so the user can try again — they must never be led to believe a
+            // answers stay held so the user can try again — they must never be led to believe a
             // repair saved when it did not.
             saveError = CaptureCondition.message(for: error)
             return false

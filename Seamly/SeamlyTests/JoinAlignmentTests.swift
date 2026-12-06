@@ -4,10 +4,10 @@ import Foundation
 import StitchKit
 @testable import Seamly
 
-/// `JoinAlignment` is a second copy of the placement rule inside `Compositor.plan`, because `plan`
-/// is private and its layout type is internal. Duplicated layout maths that drifts is how a
-/// preview starts promising something the exported image will not honour — so the copy is asserted
-/// against a real composite here, not trusted.
+/// `JoinAlignment` takes its bounds and content rows from Rust (`StitchJoin`), and keeps one rule of
+/// its own: `Compositor.plan`'s placement of the lower frame, which the preview has to draw. A
+/// preview that drifts from the export is how it starts promising something the exported image
+/// will not honour — so the join Rust opens is asserted against a real composite here, not trusted.
 struct JoinAlignmentTests {
 
     // MARK: - Helpers
@@ -36,78 +36,67 @@ struct JoinAlignmentTests {
         image.cropping(to: CGRect(x: 0, y: y, width: image.width, height: height))!
     }
 
-    private func twoFrameSession(
-        height: Int = 600,
+    /// A join as Rust describes it: 600 px frames, no chrome unless given.
+    private func join(
         dy: Int,
-        topChrome: Int = 0,
-        bottomChrome: Int = 0
-    ) -> StitchSession {
-        let keyframes = (0..<2).map {
-            Keyframe(filename: "kf-\($0).bgra", pixelWidth: 240, pixelHeight: height, index: $0)
-        }
-        var session = StitchSession(
-            createdAt: Date(timeIntervalSince1970: 0),
-            status: .complete,
-            deviceScale: 1,
-            orientation: .portrait,
-            keyframes: keyframes,
-            seams: [Seam(fromIndex: 0, provisionalDy: dy, confidence: 0.5)]
+        upperContentBottom: Int = 600,
+        lowerContentTop: Int = 0,
+        lowerContentBottom: Int = 600,
+        dyRange: ClosedRange<Int> = 1...600
+    ) -> StitchJoin {
+        StitchJoin(
+            fromIndex: 0, upper: UUID(), lower: UUID(), dy: dy, dx: 0, confidence: 0.5,
+            isLowConfidence: true, dyRange: dyRange, upperContentBottom: upperContentBottom,
+            lowerContentTop: lowerContentTop, lowerContentBottom: lowerContentBottom, lowerPixelHeight: 600
         )
-        session.ensureChromeRecordsForKeyframes()
-        if topChrome > 0 || bottomChrome > 0 {
-            for keyframe in keyframes {
-                session.setChromeOverride(topChrome, for: .top, keyframeID: keyframe.id)
-                session.setChromeOverride(bottomChrome, for: .bottom, keyframeID: keyframe.id)
-            }
-        }
-        return session
     }
 
     // MARK: - Geometry
 
-    @Test func theLowerFrameStartsWhereTheUpperFrameStopsShowingContent() throws {
-        let session = twoFrameSession(dy: 250)
-        let alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
-        #expect(alignment.upperContentBottom == 600)
-        #expect(alignment.lowerSourceStart == 350)   // 600 - 250
-    }
-
-    @Test func chromeShortensTheUpperFrameAndMovesTheLowerFramesFirstRow() throws {
-        let session = twoFrameSession(dy: 250, topChrome: 40, bottomChrome: 30)
-        let alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
-        #expect(alignment.upperContentBottom == 570)   // 600 - 30
+    @Test func takesItsBoundsAndContentRowsFromRust() {
+        let source = join(dy: 250, upperContentBottom: 570, lowerContentTop: 40, lowerContentBottom: 570,
+                          dyRange: 1...530)
+        let alignment = JoinAlignment(join: source)
+        #expect(alignment.upperContentBottom == 570)
         #expect(alignment.lowerContentTop == 40)
         #expect(alignment.lowerContentBottom == 570)
-        #expect(alignment.lowerSourceStart == 320)     // 570 - 250
+        #expect(alignment.lowerPixelHeight == 600)
+        #expect(alignment.dyRange == 1...530)
+        #expect(alignment.dy == 250)
+    }
+
+    @Test func theLowerFrameStartsWhereTheUpperFrameStopsShowingContent() {
+        let alignment = JoinAlignment(join: join(dy: 250))
+        #expect(alignment.lowerSourceStart == 350)   // 600 - 250
     }
 
     /// `Compositor` clamps the lower frame's first row into its content band. The preview must
     /// clamp identically, or it would show rows the export does not draw.
-    @Test func theLowerFramesFirstRowIsClampedIntoItsContentBand() throws {
-        var session = twoFrameSession(dy: 250, topChrome: 40, bottomChrome: 30)
-        session.seams[0].provisionalDy = 10_000
-        let wide = try #require(JoinAlignment(session: session, joinIndex: 0))
+    @Test func theLowerFramesFirstRowIsClampedIntoItsContentBand() {
+        let wide = JoinAlignment(join: join(dy: 10_000, upperContentBottom: 570, lowerContentTop: 40,
+                                            lowerContentBottom: 570, dyRange: 1...530))
         #expect(wide.lowerSourceStart == 40)           // clamped to the top of the content band
 
-        session.seams[0].provisionalDy = -10_000
-        let narrow = try #require(JoinAlignment(session: session, joinIndex: 0))
+        let narrow = JoinAlignment(join: join(dy: -10_000, upperContentBottom: 570, lowerContentTop: 40,
+                                              lowerContentBottom: 570, dyRange: 1...530))
         #expect(narrow.lowerSourceStart == 570)        // clamped to the bottom
     }
 
-    @Test func aJoinWithNoSecondKeyframeCannotBeBuilt() {
-        var session = twoFrameSession(dy: 250)
-        session.keyframes.removeLast()
-        session.keyframeChrome = []
-        #expect(JoinAlignment(session: session, joinIndex: 0) == nil)
+    /// The stored offset is where the user starts, even outside the drag bounds: confirming it
+    /// must save exactly what was stored. Only a gesture is clamped.
+    @Test func theStoredOffsetIsNotClampedUntilTheUserMovesIt() {
+        var alignment = JoinAlignment(join: join(dy: 900, dyRange: 1...530))
+        #expect(alignment.dy == 900)
+        alignment.setDy(alignment.dy)
+        #expect(alignment.dy == 530)
     }
 
     // MARK: - The drag
 
     /// The sign is the load-bearing part of the whole interaction. Dragging down must reveal
     /// earlier content — the lower half's pixels follow the finger.
-    @Test func draggingDownRaisesTheOffsetAndDraggingUpLowersIt() throws {
-        let session = twoFrameSession(dy: 300)
-        let alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
+    @Test func draggingDownRaisesTheOffsetAndDraggingUpLowersIt() {
+        let alignment = JoinAlignment(join: join(dy: 300))
 
         let down = alignment.dy(draggedBy: 10, from: 300, sourcePixelsPerPoint: 3, zoom: 1)
         let up = alignment.dy(draggedBy: -10, from: 300, sourcePixelsPerPoint: 3, zoom: 1)
@@ -118,58 +107,80 @@ struct JoinAlignmentTests {
 
     /// Zoom is the precision mechanism: magnifying divides how many source pixels a point covers,
     /// which is what makes single-pixel work possible without a separate fine-adjust control.
-    @Test func zoomingDividesHowFarTheContentMovesPerPoint() throws {
-        let session = twoFrameSession(dy: 300)
-        let alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
+    @Test func zoomingDividesHowFarTheContentMovesPerPoint() {
+        let alignment = JoinAlignment(join: join(dy: 300))
 
         #expect(alignment.dy(draggedBy: 10, from: 300, sourcePixelsPerPoint: 3.3, zoom: 3.3) == 310)
         #expect(alignment.dy(draggedBy: 10, from: 300, sourcePixelsPerPoint: 3.3, zoom: 1) == 333)
     }
 
-    /// Outside this range the compositor's own clamp pins the picture while the finger keeps
+    /// Outside Rust's range the compositor's own clamp pins the picture while the finger keeps
     /// going — a dead zone that reads as a broken control. It stops at the edge instead.
-    @Test func theOffsetStopsAtTheEdgesOfTheRangeThatActuallyMovesAnything() throws {
-        let session = twoFrameSession(dy: 300, topChrome: 40, bottomChrome: 30)
-        let alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
+    @Test func theOffsetStopsAtTheEdgesOfRustsRange() {
+        let alignment = JoinAlignment(join: join(dy: 300, upperContentBottom: 570, lowerContentTop: 40,
+                                                 lowerContentBottom: 570, dyRange: 1...530))
 
-        #expect(alignment.dyRange.lowerBound == 1)
-        #expect(alignment.dyRange.upperBound == 530)   // upperContentBottom 570 - lowerContentTop 40
         #expect(alignment.dy(draggedBy: 100_000, from: 300, sourcePixelsPerPoint: 3, zoom: 1) == 530)
         #expect(alignment.dy(draggedBy: -100_000, from: 300, sourcePixelsPerPoint: 3, zoom: 1) == 1)
     }
 
-    @Test func settingTheOffsetDirectlyIsAlsoClamped() throws {
-        let session = twoFrameSession(dy: 300)
-        var alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
+    @Test func settingTheOffsetDirectlyIsAlsoClamped() {
+        var alignment = JoinAlignment(join: join(dy: 300))
         alignment.setDy(999_999)
         #expect(alignment.dy == alignment.dyRange.upperBound)
+        alignment.setDy(-999_999)
+        #expect(alignment.dy == alignment.dyRange.lowerBound)
     }
 
     // MARK: - Equivalence with the real compositor
 
-    /// The test that keeps the duplicated layout maths honest. A real `Compositor` composite of the
-    /// same two frames must place the join exactly where `JoinAlignment` says — checked two ways:
-    /// the strip's height (a direct read-out of the placement) and the pixels either side of the
-    /// boundary.
-    @Test func theRealCompositorPlacesTheJoinWhereThisSaysItWill() throws {
-        let folder = FileManager.default.temporaryDirectory
+    /// The test that keeps the preview honest. Rust opens a saved two-frame Stitch; a real
+    /// `Compositor` composite of it must place the join exactly where `JoinAlignment(join:)` says
+    /// — checked two ways: the strip's height (a direct read-out of the placement) and the pixels
+    /// either side of the boundary. With and without chrome, because Rust derives the content rows.
+    @Test(arguments: zip([0, 40], [0, 30]))
+    func theRealCompositorPlacesTheJoinWhereRustSaysItWill(top: Int, bottom: Int) async throws {
+        let chrome = (top: top, bottom: bottom)
+        let container = FileManager.default.temporaryDirectory
             .appendingPathComponent("align-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-
-        let source = makeSource(width: 240, height: 1400)
-        let session = twoFrameSession(dy: 271)          // deliberately not the true offset
-        for (i, keyframe) in session.keyframes.enumerated() {
-            try KeyframeIO.writeRaw(
-                crop(source, y: i * 300, height: 600),
-                to: folder.appendingPathComponent(keyframe.filename)
-            )
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer {
+            // Best-effort temp cleanup; a leftover directory cannot affect another test.
+            try? FileManager.default.removeItem(at: container)
         }
-        let alignment = try #require(JoinAlignment(session: session, joinIndex: 0))
+        let store = SessionStore(containerURL: container)
 
-        let image = try StitchAssembler.composite(session, in: folder)
+        let keyframes = (0..<2).map {
+            Keyframe(filename: "kf-\($0).bgra", pixelWidth: 240, pixelHeight: 600, index: $0)
+        }
+        var session = StitchSession(
+            createdAt: Date(timeIntervalSince1970: 0), status: .complete, deviceScale: 1,
+            orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String, keyframes: keyframes,
+            seams: [Seam(fromIndex: 0, provisionalDy: 271, confidence: 0.5)]   // deliberately not the true offset
+        )
+        session.ensureChromeRecordsForKeyframes()
+        for keyframe in keyframes {
+            session.setChromeOverride(chrome.top, for: .top, keyframeID: keyframe.id)
+            session.setChromeOverride(chrome.bottom, for: .bottom, keyframeID: keyframe.id)
+        }
+        let folder = try store.createFolder(for: session.id)
+        let source = makeSource(width: 240, height: 1400)
+        for (i, keyframe) in keyframes.enumerated() {
+            try KeyframeIO.writeRaw(crop(source, y: i * 300, height: 600),
+                                    to: folder.appendingPathComponent(keyframe.filename))
+        }
+        try store.writeManifest(session)
 
-        // The strip is: the upper frame's content, then the lower frame from `lowerSourceStart`
-        // to its very bottom (content plus whatever bottom chrome it has).
+        let opened = try await RustStitchService(appContainer: container).openStitch(id: session.id)
+        let rustJoin = try #require(opened.joins.first { $0.fromIndex == 0 })
+        let alignment = JoinAlignment(join: rustJoin)
+        #expect(alignment.upperContentBottom == 600 - chrome.bottom)
+        #expect(alignment.lowerContentTop == chrome.top)
+
+        let image = try StitchAssembler.composite(opened.session, in: folder)
+
+        // The strip is: the upper frame down to its content's end, then the lower frame from
+        // `lowerSourceStart` to its very bottom (content plus whatever bottom chrome it has).
         let expectedHeight = alignment.upperContentBottom
             + alignment.lowerPixelHeight - alignment.lowerSourceStart
         #expect(image.height == expectedHeight)
@@ -177,8 +188,8 @@ struct JoinAlignmentTests {
         // Height alone cannot catch a mirrored axis, so also check the pixels: the composite's
         // first row below the boundary must look far more like the lower frame's
         // `lowerSourceStart` row than like a row well away from it.
-        let cs = StitchAssembler.colorSpace(for: session)
-        let lower = try StitchAssembler.loadKeyframe(session.keyframes[1], in: folder, colorSpace: cs)
+        let cs = StitchAssembler.colorSpace(for: opened.session)
+        let lower = try StitchAssembler.loadKeyframe(opened.session.keyframes[1], in: folder, colorSpace: cs)
         let atBoundary = try rowDifference(image, row: alignment.upperContentBottom,
                                           lower, row: alignment.lowerSourceStart)
         let wellAway = try rowDifference(image, row: alignment.upperContentBottom,

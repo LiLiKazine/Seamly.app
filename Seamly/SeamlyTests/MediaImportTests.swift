@@ -269,9 +269,9 @@ struct MediaImportTests {
         #expect(model.pendingResult == nil)
     }
 
-    /// Post-edit re-assembly via `update(_:)` must also stay silent — saving an edit to a capture
-    /// the user is already looking at must not re-navigate to it.
-    @Test func updateReassemblyStaysSilent() async throws {
+    /// Post-repair re-assembly via `applyRepair` must also stay silent — saving a repair to a
+    /// capture the user is already looking at must not re-navigate to it.
+    @Test func repairReassemblyStaysSilent() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let app = root.appendingPathComponent("app")
@@ -283,8 +283,14 @@ struct MediaImportTests {
         let capture = try #require(model.captures.first)
         model.consumePendingResult()
 
-        try await model.update(capture.session)
+        let opened = try await model.openStitch(capture.id)
+        let join = try #require(opened.joins.first)
+        _ = try await model.applyRepair(capture.id, revision: opened.revision, batch: StitchRepairBatch(
+            joins: [StitchRepairBatch.JoinKey(upper: join.upper, lower: join.lower): .adjust(join.dy - 2)]
+        ))
 
+        let seam = model.captures.first?.session.seams.first(where: { $0.fromIndex == join.fromIndex })
+        #expect(seam?.provisionalDy == join.dy - 2)
         #expect(model.pendingResult == nil)
     }
 }

@@ -26,12 +26,12 @@ struct AppShell: View {
     @State private var showDiagnostics = false
     @State private var showNothingToStitch = false
 
-    /// A join to open the repair on. A wrapper rather than a bare `Int` so
-    /// `fullScreenCover(item:)` can identify it.
+    /// The finding to open the repair on, by identity rather than by its number: the queue
+    /// reopens the Stitch through Rust and numbers can shift if another window repaired it.
     struct RepairTarget: Identifiable, Hashable {
         let captureID: UUID
-        let findingNumber: Int
-        var id: String { "\(captureID)-\(findingNumber)" }
+        let finding: Finding.Target?
+        var id: Self { self }
     }
 
     @State private var repairTarget: RepairTarget?
@@ -45,7 +45,7 @@ struct AppShell: View {
                 liveCapture: liveCapture.availability,
                 onLibrary: { path.append(.library) },
                 onReview: { path.append(.review($0)) },
-                onRepair: { repairTarget = RepairTarget(captureID: $0, findingNumber: $1) },
+                onRepair: { repairTarget = RepairTarget(captureID: $0, finding: $1) },
                 onHelp: { showFirstRun = true },
                 onVideo: { importSource = .video },
                 onPhotos: { importSource = .photos }
@@ -105,7 +105,7 @@ struct AppShell: View {
             RepairQueueView(
                 captureID: target.captureID,
                 model: model,
-                startAt: target.findingNumber,
+                start: target.finding,
                 onClose: { repairTarget = nil }
             )
         }
@@ -163,7 +163,7 @@ struct AppShell: View {
                 captureID: id,
                 model: model,
                 onBack: { path.removeLast() },
-                onRepair: { repairTarget = RepairTarget(captureID: id, findingNumber: $0) },
+                onRepair: { repairTarget = RepairTarget(captureID: id, finding: $0) },
                 onExport: { exportTarget = id }
             )
         }

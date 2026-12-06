@@ -13,7 +13,7 @@ import Synchronization
 ///
 /// What runs inside the gate for a Stitch ID:
 /// - Rust open-for-repair and Rust `applyRepair`, until the Rust request has ended.
-/// - `CaptureModel.delete` and `CaptureModel.update(_:)`.
+/// - `CaptureModel.delete`.
 /// - Every initial Swift publication, from before its first write through its final frozen
 ///   manifest: `MediaImporter.write`, the App Group import, `PhotoImportWorkflow`'s publish, and
 ///   the DEBUG seed. These pass `publishing: true`, so `isPublishing(_:)` reports the Stitch as

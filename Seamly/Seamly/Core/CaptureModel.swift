@@ -64,9 +64,9 @@ final class CaptureModel {
     /// Set when a capture that just **arrived** — a fresh App Group pickup, a photo import, or
     /// a video import — finishes assembling (successfully or not), so the shell can navigate
     /// straight to it. Deliberately *not* set by launch/foreground re-assembly of captures
-    /// already on disk (`refresh()`'s re-assemble loop) or by post-edit re-assembly
-    /// (`update(_:)`) — either would re-push a screen the user already dismissed or is
-    /// already looking at. **Must** be cleared via `consumePendingResult()` once consumed —
+    /// already on disk (`refresh()`'s re-assemble loop) or by re-assembly after an open or a
+    /// repair (`openStitch`, `applyRepair`) — either would re-push a screen the user already
+    /// dismissed or is already looking at. **Must** be cleared via `consumePendingResult()` once consumed —
     /// otherwise navigating back re-pushes the same destination and the user is trapped.
     private(set) var pendingResult: UUID?
 
@@ -95,6 +95,8 @@ final class CaptureModel {
     /// Shared with every other `CaptureModel` (window) on this app store; see
     /// `StitchStoreCoordinator`.
     private let coordinator: StitchStoreCoordinator
+    /// Composites a session and downscales it to its display proxy, off the main actor.
+    private let renderPreview: @Sendable (StitchSession, URL) async throws -> CGImage
     /// Guards `refresh()` against overlapping scans — see `refresh()`.
     private var isRefreshing = false
     private var refreshQueued = false
@@ -106,7 +108,8 @@ final class CaptureModel {
         stagePhotoSource: @escaping @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource = { store, images in
             try await Task.detached { try store.stagePhotos(images) }.value
         },
-        stitchService: (any StitchServicing)? = nil
+        stitchService: (any StitchServicing)? = nil,
+        renderPreview: @escaping @Sendable (StitchSession, URL) async throws -> CGImage = CaptureModel.renderPreview
     ) {
         let diagnostics = Diagnostics(containerURL: groupContainer, category: .app)
         let sourceStore = PhotoSourceStore(containerURL: appContainer, diagnostics: diagnostics)
@@ -119,6 +122,13 @@ final class CaptureModel {
         self.diag = diagnostics
         self.stitchService = stitchService ?? RustStitchService(appContainer: appContainer)
         self.coordinator = StitchStoreCoordinator.shared(forAppContainer: appContainer)
+        self.renderPreview = renderPreview
+    }
+
+    /// The draw path's frozen-geometry composite, downscaled for display. The init parameter
+    /// exists so a test can hold a render in flight; production always uses this.
+    nonisolated static func renderPreview(_ session: StitchSession, in folder: URL) async throws -> CGImage {
+        StitchAssembler.makeProxy(try StitchAssembler.composite(session, in: folder))
     }
 
     /// App-owned storage under Application Support.
@@ -468,8 +478,8 @@ final class CaptureModel {
 
     /// Assemble (or re-assemble) one capture's proxy off the main actor. Pass `announce: true`
     /// only when this capture just **arrived** (see `pendingResult`) — the default `false`
-    /// keeps launch/foreground re-assembly of already-stored captures and `update(_:)`'s
-    /// post-edit re-assembly silent.
+    /// keeps launch/foreground re-assembly of already-stored captures and the re-assembly after
+    /// an open or a repair silent.
     func assemble(_ id: UUID, announce: Bool = false, photoAttempt: UUID? = nil) async {
         guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
         let session = captures[index].session
@@ -478,21 +488,26 @@ final class CaptureModel {
         if announce { arrivalAssemblyCount += 1 }
         defer { if announce { arrivalAssemblyCount -= 1 } }
 
+        let render = renderPreview
         let result: Result<CGImage, Error> = await Task.detached {
             do {
-                let full = try StitchAssembler.composite(session, in: folder)
-                return .success(StitchAssembler.makeProxy(full))
+                return .success(try await render(session, folder))
             } catch {
                 return .failure(error)
             }
         }.value
 
         guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
+        // Decided before the session check below: an arrival is still an arrival when its own
+        // render is superseded, and the shell must still be told — DECISIONS.md [B4].
+        let announces = announce && !Task.isCancelled
+            && (photoAttempt == nil || photoAttempt == photoImportAttemptID)
         // A newer session replaced this one while it rendered (a repair, or a reopen that found
         // another window's save). Its own assembly will set the phase; this proxy is of a version
         // the capture no longer holds, and must not overwrite that.
         guard captures[index].session == session else {
             diag.log("assemble: \(id.uuidString.prefix(8)) result dropped — the session changed while it rendered")
+            if announces { pendingResult = id }
             return
         }
         switch result {
@@ -510,9 +525,7 @@ final class CaptureModel {
             // capture fails, nothing is pushed, and the user is left on home with no
             // indication anything happened. See DECISIONS.md [B4].
         }
-        if announce && !Task.isCancelled && (photoAttempt == nil || photoAttempt == photoImportAttemptID) {
-            pendingResult = id
-        }
+        if announces { pendingResult = id }
     }
 
     enum CaptureError: LocalizedError {
@@ -604,6 +617,9 @@ final class CaptureModel {
         await coordinator.withExclusiveAccess(to: id) {
             do {
                 try appStore.delete(id)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                // Already gone — typically another window's delete queued ahead of this one on the
+                // gate. That is the outcome this call wanted, so it is not a failure.
             } catch {
                 // Still drop it from the UI, but log: an undeletable folder would otherwise
                 // reappear on the next scan as a silent ghost.
@@ -697,43 +713,5 @@ final class CaptureModel {
         if case StitchServiceError.notFound = error {
             captures.removeAll { $0.id == id }
         }
-    }
-
-    /// Persist an edited manifest and re-assemble the proxy.
-    ///
-    /// Throws — and leaves the in-memory capture untouched — on a lookup miss or a failed
-    /// manifest write, rather than quietly returning as if the edit had survived. `RepairQueueModel`
-    /// is this method's caller, and the first time either failure could reach a user: a
-    /// silently-swallowed write here is exactly the "coming back does nothing" class of bug
-    /// recorded in `DECISIONS.md [B4]`, just on the save path instead of the import path. The
-    /// caller is expected to surface the failure and keep the user's edits around for a retry
-    /// rather than dismissing as though they were saved.
-    ///
-    /// `EditView` was removed with the harness UI, which left this method with no caller at all for
-    /// a while; guided repair (Spec 2,
-    /// `docs/superpowers/specs/2026-08-17-guided-repair-design.md`) is what reconnected to it.
-    ///
-    /// The write runs inside the app-store gate, so it cannot interleave with a Rust save, a
-    /// delete or a publication of the same Stitch. (Removed once the repair queue saves through
-    /// `applyRepair`.)
-    func update(_ session: StitchSession) async throws {
-        try await coordinator.withExclusiveAccess(to: session.id) {
-            guard let index = captures.firstIndex(where: { $0.id == session.id }) else {
-                throw CaptureError.notFound
-            }
-            let folder = captures[index].folder
-            do {
-                let store = SessionStore(containerURL: folder.deletingLastPathComponent().deletingLastPathComponent())
-                try store.writeManifest(session)
-            } catch {
-                // Log the raw error and rethrow rather than continuing on: an edit that didn't
-                // survive to disk must not be reported as saved, and the in-memory capture below
-                // must not silently drift out of sync with what's actually on disk.
-                diag.log("update: \(session.id.uuidString.prefix(8)) manifest persist FAILED: \(error) (\(error.localizedDescription))")
-                throw error
-            }
-            captures[index] = Capture(session: session, folder: folder, phase: .processing, proxy: captures[index].proxy)
-        }
-        await assemble(session.id)
     }
 }

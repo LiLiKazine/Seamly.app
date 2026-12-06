@@ -7,7 +7,8 @@ struct ReviewScreen: View {
     let captureID: UUID
     let model: CaptureModel
     var onBack: () -> Void
-    var onRepair: (Int) -> Void
+    /// The finding to start the repair queue on, by identity.
+    var onRepair: (Finding.Target) -> Void
     var onExport: () -> Void
 
     @Environment(\.horizontalSizeClass) private var hSize
@@ -22,6 +23,18 @@ struct ReviewScreen: View {
     @State private var zoom = ZoomState()
     @State private var jump: CaptureJump?
     @State private var jumpToken = 0
+
+    /// Where the fresh Rust open of this capture stands. Repair is offered only once it has
+    /// succeeded: until then the cached capture may be older than what another window saved.
+    private enum Freshness: Equatable {
+        case opening
+        case open
+        case failed(String)
+    }
+    @State private var freshness: Freshness = .opening
+    /// Bumped by every open; a result only lands if it is still the latest, so an open started
+    /// for a capture this screen no longer shows can never overwrite the newer one's state.
+    @State private var openToken = 0
 
     private var layout: SeamlyLayout { SeamlyLayout(horizontal: hSize, vertical: vSize) }
     private var capture: Capture? { model.captures.first { $0.id == captureID } }
@@ -50,6 +63,50 @@ struct ReviewScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SeamlyColor.paper)
+        .task(id: captureID) { await openFresh() }
+    }
+
+    /// Load the capture fresh through Rust. `CaptureModel.openStitch` adopts the saved version
+    /// into the capture this screen renders (and re-assembles its preview if it changed), so
+    /// render and export follow; this screen only tracks whether repair may be offered.
+    private func openFresh() async {
+        openToken += 1
+        let token = openToken
+        freshness = .opening
+        do {
+            _ = try await model.openStitch(captureID)
+            guard token == openToken else { return }
+            freshness = .open
+        } catch is CancellationError {
+            // The screen left or moved to another capture; that task's own open owns the state.
+            return
+        } catch {
+            guard token == openToken else { return }
+            // The model logged the raw error; this is the sentence a person can read.
+            freshness = .failed(CaptureCondition.message(for: error))
+        }
+    }
+
+    /// Repair needs the fresh open to have succeeded and Swift's initial publication to be over.
+    private var canRepair: Bool {
+        freshness == .open && model.isRepairable(captureID)
+    }
+
+    /// The first finding to repair, or `nil` when there is nothing to offer yet.
+    private func repairStart(_ capture: Capture) -> Finding? {
+        canRepair ? capture.findings.first : nil
+    }
+
+    /// Why repair is not on offer, when the fresh open failed.
+    @ViewBuilder
+    private var openFailure: some View {
+        if case .failed(let message) = freshness {
+            Text(message)
+                .font(SeamlyFont.footnote)
+                .foregroundStyle(SeamlyColor.inkMuted)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("review-open-error")
+        }
     }
 
     // MARK: - Shared pieces
@@ -64,8 +121,8 @@ struct ReviewScreen: View {
             backLabel: layout.isRegular ? "Library" : "",
             onBack: onBack
         ) {
-            if let first = capture.findings.first {
-                IconButton(symbol: "slider.horizontal.3", label: "Repair") { onRepair(first.n) }
+            if let first = repairStart(capture) {
+                IconButton(symbol: "slider.horizontal.3", label: "Repair") { onRepair(first.target) }
             }
             IconButton(symbol: "square.and.arrow.up", label: "Export", action: onExport)
         }
@@ -111,11 +168,14 @@ struct ReviewScreen: View {
             HStack(spacing: SeamlySpace.s4) {
                 summary(capture)
                 Spacer(minLength: SeamlySpace.s4)
-                if let first = capture.findings.first {
-                    SeamlyButton("Review them", symbol: "arrow.right") { onRepair(first.n) }
+                if let first = repairStart(capture) {
+                    SeamlyButton("Review them", symbol: "arrow.right") { onRepair(first.target) }
                         .accessibilityIdentifier("open-repair")
                 }
             }
+            openFailure
+                .padding(.horizontal, SeamlySpace.gutterCompact)
+                .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, SeamlySpace.gutterCompact)
             .frame(minHeight: 52)
         }
@@ -152,6 +212,7 @@ struct ReviewScreen: View {
                     .font(SeamlyFont.footnote)
                     .foregroundStyle(SeamlyColor.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
+                openFailure
             }
             .padding(.horizontal, SeamlySpace.s5)
             .padding(.top, SeamlySpace.s5)
@@ -170,9 +231,9 @@ struct ReviewScreen: View {
 
             HStack(spacing: SeamlySpace.s4) {
                 SeamlyButton("Repair", variant: .outline) {
-                    findings.first.map { onRepair($0.n) }
+                    repairStart(capture).map { onRepair($0.target) }
                 }
-                .disabled(findings.isEmpty)
+                .disabled(repairStart(capture) == nil)
                 .frame(maxWidth: .infinity)
                 SeamlyButton("Export", symbol: "square.and.arrow.up", action: onExport)
                     .frame(maxWidth: .infinity)

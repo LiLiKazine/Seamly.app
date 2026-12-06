@@ -15,7 +15,8 @@ struct HomeScreen: View {
     var liveCapture: LiveCaptureAvailability = .available
     var onLibrary: () -> Void
     var onReview: (UUID) -> Void
-    var onRepair: (UUID, Int) -> Void
+    /// The capture and the finding whose margin marker was tapped, by identity.
+    var onRepair: (UUID, Finding.Target) -> Void
     var onHelp: () -> Void
     var onVideo: () -> Void
     var onPhotos: () -> Void
@@ -100,7 +101,13 @@ struct HomeScreen: View {
                         captureSize: capture.pixelSize,
                         marks: capture.displayMarks,
                         findings: capture.findings,
-                        onSelect: { n in onRepair(capture.id, n) }
+                        onSelect: { n in
+                            // The marker carries a number; the queue needs the finding itself,
+                            // because it reopens the Stitch and numbers can shift.
+                            if let target = capture.findings.first(where: { $0.n == n })?.target {
+                                onRepair(capture.id, target)
+                            }
+                        }
                     )
                 } else {
                     // Stored, resolved, but the proxy is gone — deleted out from under us.

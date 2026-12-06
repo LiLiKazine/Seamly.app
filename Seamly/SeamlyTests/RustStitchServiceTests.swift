@@ -14,10 +14,12 @@ struct RustStitchServiceTests {
         let opened = try await fixture.service.openStitch(id: fixture.id)
         let expected = try fixture.store.readManifest(for: fixture.id)
         #expect(opened.session == expected)
-        // Joins come from Rust; JoinAlignment is the Swift copy of the same bounds rule.
+        // Joins come from Rust. Their bounds follow the compositor's crop and offset rules over
+        // the resolved chrome — kf0 (141, 102) automatic, kf1 (0, 120) user, kf2 (141 automatic,
+        // 90 user) on 2556 px frames — and `JoinAlignmentTests` proves the rows against a real
+        // composite. Join 2 crosses the segment break, so it is not repairable.
         #expect(opened.joins.map(\.fromIndex) == [0, 1])
         for join in opened.joins {
-            let alignment = try #require(JoinAlignment(session: expected, joinIndex: join.fromIndex))
             let seam = try #require(expected.seams.first { $0.fromIndex == join.fromIndex })
             #expect(join.upper == expected.keyframes[join.fromIndex].id)
             #expect(join.lower == expected.keyframes[join.fromIndex + 1].id)
@@ -25,12 +27,18 @@ struct RustStitchServiceTests {
             #expect(join.dx == seam.provisionalDx)
             #expect(join.confidence == seam.confidence)
             #expect(join.isLowConfidence == seam.isLowConfidence)
-            #expect(join.dyRange == alignment.dyRange)
-            #expect(join.upperContentBottom == alignment.upperContentBottom)
-            #expect(join.lowerContentTop == alignment.lowerContentTop)
-            #expect(join.lowerContentBottom == alignment.lowerContentBottom)
-            #expect(join.lowerPixelHeight == alignment.lowerPixelHeight)
+            #expect(join.lowerPixelHeight == 2556)
         }
+        let first = try #require(opened.joins.first { $0.fromIndex == 0 })
+        #expect(first.upperContentBottom == 2454)   // 2556 - 102
+        #expect(first.lowerContentTop == 0)
+        #expect(first.lowerContentBottom == 2436)   // 2556 - 120
+        #expect(first.dyRange == 18...2454)         // max(1, 2454 - 2436) ... 2454 - 0
+        let second = try #require(opened.joins.first { $0.fromIndex == 1 })
+        #expect(second.upperContentBottom == 2436)
+        #expect(second.lowerContentTop == 141)
+        #expect(second.lowerContentBottom == 2466)  // 2556 - 90
+        #expect(second.dyRange == 1...2295)         // max(1, 2436 - 2466) ... 2436 - 141
         let reopened = try await fixture.service.openStitch(id: fixture.id)
         #expect(reopened.revision == opened.revision)
         #expect(try fixture.manifestBytes() == fixture.originalBytes)

@@ -2,6 +2,7 @@ import Testing
 import CoreGraphics
 import Foundation
 import StitchKit
+import Synchronization
 @testable import Seamly
 
 /// `CaptureModel` opening and repairing saved Stitches through Rust, and the app-store gate that
@@ -123,6 +124,82 @@ struct StitchRepairCoordinationTests {
         }
         #expect(!fixture.folderExists, "repair must never recreate a deleted Stitch")
         #expect(!a.captures.contains { $0.id == fixture.id })
+    }
+
+    /// A delete queued in a second window, behind the first window's delete of the same Stitch,
+    /// finds the folder already gone. That is the outcome it wanted, not a failure to report.
+    @Test func deletingAStitchAnotherWindowAlreadyDeletedIsNotAFailure() async throws {
+        let fixture = try CaptureFixture()
+        defer { fixture.remove() }
+        let group = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: group, withIntermediateDirectories: true)
+        defer {
+            // Best-effort temp cleanup; a leftover directory cannot affect another test.
+            try? FileManager.default.removeItem(at: group)
+        }
+        let a = CaptureModel(appContainer: fixture.container, groupContainer: group)
+        let b = CaptureModel(appContainer: fixture.container, groupContainer: group)
+        await a.refresh()
+        await b.refresh()
+
+        async let first: Void = a.delete(fixture.id)
+        async let second: Void = b.delete(fixture.id)
+        _ = await (first, second)
+
+        #expect(!fixture.folderExists)
+        #expect(!a.captures.contains { $0.id == fixture.id })
+        #expect(!b.captures.contains { $0.id == fixture.id })
+        let log = Diagnostics.readAll(containerURL: group)
+        #expect(log.contains("refresh: begin"), "the diagnostics file is being written")
+        #expect(!log.contains("delete: \(fixture.id.uuidString.prefix(8)) FAILED"), "\(log)")
+    }
+
+    /// An arrival's announced render that finishes after a newer session replaced the capture
+    /// drops its stale proxy — but the arrival still happened, and the shell must still be told
+    /// (`DECISIONS.md [B4]`). The render is held at a checkpoint, so the newer session provably
+    /// lands while it is still in flight.
+    @Test func anAnnouncedArrivalStillNavigatesWhenItsRenderIsSuperseded() async throws {
+        let fixture = try CaptureFixture()
+        defer { fixture.remove() }
+        let gate = RenderGate()
+        let a = CaptureModel(appContainer: fixture.container, groupContainer: nil,
+                             renderPreview: { session, folder in
+                                 await gate.pass()
+                                 return try await CaptureModel.renderPreview(session, in: folder)
+                             })
+        await a.refresh()
+        #expect(a.pendingResult == nil, "re-assembly of a stored capture is silent")
+
+        // Another window saves a repair, so A's next open adopts a newer session.
+        let b = CaptureModel(appContainer: fixture.container, groupContainer: nil)
+        await b.refresh()
+        let openedB = try await b.openStitch(fixture.id)
+        let saved = try await b.applyRepair(fixture.id, revision: openedB.revision,
+                                            batch: fixture.adjustFirstJoin(to: 200))
+
+        gate.hold()
+        let returned = Flag()
+        let id = fixture.id
+        let rendering = Task {
+            await a.assemble(id, announce: true)
+            returned.value = true
+        }
+        await gate.waitForHeld()
+        // The open adopts B's save, then re-assembles silently — that render is held too.
+        let opening = Task { try await a.openStitch(id) }
+        try await waitUntil { a.captures.first { $0.id == id }?.session == saved.session }
+        #expect(!returned.value, "the announced render must still be in flight")
+        #expect(a.pendingResult == nil)
+
+        gate.open()
+        await rendering.value
+        let opened = try await opening.value
+
+        #expect(opened.session == saved.session)
+        let capture = try #require(a.captures.first { $0.id == id })
+        #expect(capture.session == saved.session)
+        #expect(capture.phase == .ready)
+        #expect(a.pendingResult == id, "a superseded render still announces its arrival")
     }
 
     // MARK: - Initial publication
@@ -300,6 +377,56 @@ private func waitUntil(_ condition: () async -> Bool, sourceLocation: SourceLoca
         try await Task.sleep(for: .milliseconds(5))
     }
     Issue.record("condition never became true", sourceLocation: sourceLocation)
+}
+
+@MainActor
+private final class Flag {
+    var value = false
+}
+
+/// Holds every preview render at `pass()` while held; `waitForHeld()` returns once one is parked.
+private final class RenderGate: Sendable {
+    private struct State {
+        var holding = false
+        var parked: [CheckedContinuation<Void, Never>] = []
+        var arrivals: [CheckedContinuation<Void, Never>] = []
+    }
+    private let state = Mutex(State())
+
+    func hold() { state.withLock { $0.holding = true } }
+
+    func open() {
+        let parked = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+            state.holding = false
+            defer { state.parked = [] }
+            return state.parked
+        }
+        parked.forEach { $0.resume() }
+    }
+
+    func pass() async {
+        await withCheckedContinuation { continuation in
+            let arrivals = state.withLock { state -> [CheckedContinuation<Void, Never>]? in
+                guard state.holding else { return nil }
+                state.parked.append(continuation)
+                defer { state.arrivals = [] }
+                return state.arrivals
+            }
+            guard let arrivals else { return continuation.resume() }
+            arrivals.forEach { $0.resume() }
+        }
+    }
+
+    func waitForHeld() async {
+        await withCheckedContinuation { continuation in
+            let already = state.withLock { state -> Bool in
+                if !state.parked.isEmpty { return true }
+                state.arrivals.append(continuation)
+                return false
+            }
+            if already { continuation.resume() }
+        }
+    }
 }
 
 /// A one-shot rendezvous: one side `arrive()`s and suspends until the other `release()`s.

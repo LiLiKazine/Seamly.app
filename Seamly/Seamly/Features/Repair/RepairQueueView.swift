@@ -35,11 +35,14 @@ struct RepairQueueView: View {
     /// same proxy, rather than the seam stage's 6x close-up.
     private static let reviewZoom: CGFloat = 1
 
-    init(captureID: UUID, model: CaptureModel, startAt: Int, onClose: @escaping () -> Void) {
+    /// `start` is the finding the user picked, by identity. The queue opens the Stitch fresh
+    /// through Rust before it asks anything, and falls back to the first finding if that one is
+    /// gone.
+    init(captureID: UUID, model: CaptureModel, start: Finding.Target?, onClose: @escaping () -> Void) {
         self.captureID = captureID
         self.model = model
         self.onClose = onClose
-        _queue = State(initialValue: RepairQueueModel(captureID: captureID, model: model, startAt: startAt))
+        _queue = State(initialValue: RepairQueueModel(captureID: captureID, model: model, start: start))
     }
 
     private var capture: Capture? { model.captures.first { $0.id == captureID } }
@@ -51,21 +54,34 @@ struct RepairQueueView: View {
         VStack(spacing: 0) {
             NavBar(
                 title: "Repair",
-                subtitle: "\(queue.answeredCount) of \(queue.findings.count) answered"
+                subtitle: queue.isOpen ? "\(queue.answeredCount) of \(queue.findings.count) answered" : nil
             ) {
                 IconButton(symbol: "xmark", label: "Close") {
                     Task { if await queue.commit() { onClose() } }
                 }
             }
 
-            if let finding = queue.current {
+            if !queue.isOpen {
+                // Nothing is actionable until Rust has opened the saved Stitch: the cached capture
+                // may be older than what another window has since saved.
+                if let message = queue.loadError {
+                    EmptyState(symbol: "exclamationmark.triangle", title: "Can't open this", message: message)
+                        .frame(maxHeight: .infinity)
+                    SeamlyButton("Close", action: onClose)
+                        .padding(SeamlySpace.gutterCompact)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityLabel("Opening")
+                }
+            } else if let finding = queue.current {
                 stage(finding)
                 prompt(finding)
             } else {
                 EmptyState(
                     symbol: "checkmark.seal",
                     title: "Nothing to fix",
-                    message: "Every seam matched confidently."
+                    message: queue.loadError ?? "Every seam matched confidently."
                 )
                 .frame(maxHeight: .infinity)
                 SeamlyButton("Close", action: onClose)
@@ -87,7 +103,14 @@ struct RepairQueueView: View {
                 set: { if !$0 { queue.clearSaveError() } }
             )
         ) {
-            Button("OK", role: .cancel) {}
+            // A stale queue can only go on by reopening, so the way out sits beside the sentence
+            // that asks for it. Reopening discards the answers made on the older version.
+            if queue.isStale {
+                Button("Reopen") { Task { await queue.reopen() } }
+                Button("Not now", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
         } message: {
             Text(queue.saveError ?? "")
         }
@@ -274,8 +297,8 @@ struct RepairQueueView: View {
 
     // MARK: - Committing
 
-    /// Committing awaits `CaptureModel.update(_:)`, which persists the manifest *and*
-    /// re-composites at full resolution plus a proxy — seconds on a long capture. Without this
+    /// Committing awaits `CaptureModel.applyRepair`, which saves through Rust *and* re-composites
+    /// at full resolution plus a proxy — seconds on a long capture. Without this
     /// the screen is simply frozen: every control is disabled and the stage still has frames,
     /// so the loading branch cannot stand in.
     @ViewBuilder

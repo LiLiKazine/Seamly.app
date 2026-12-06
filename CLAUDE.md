@@ -31,8 +31,12 @@ supersedes `docs/superpowers/specs/2026-08-17-guided-repair-design.md` — it re
 per-seam and per-bar controls and kept "seam", "chrome", "confidence", "offset" and
 "segment" off the screen entirely. **That earlier prohibition no longer holds.**
 
-`CaptureModel.update(_:)` is the reconnection point the manifest's non-destructive design
-was kept for; `RepairQueueModel` is its caller.
+Repair saves through Rust, never by rewriting the manifest in Swift: `RepairQueueModel` →
+`CaptureModel.applyRepair` → Rust `stitch-store`, one batch at Done against the revision the
+queue opened. Review and the queue open the Stitch fresh through `CaptureModel.openStitch`
+before offering anything actionable, and the queue resolves its start finding by
+`Finding.Target`, not by number. `CaptureModel.update(_:)` (the old Swift whole-manifest write)
+is gone.
 
 **Some things about that UI are load-bearing and easy to break by accident:**
 
@@ -366,8 +370,8 @@ shattered while the suite stayed green. So:
   and `writePDF` build `Compositor(refinementDelta: 0)`, which collapses the search range to
   `lo == hi == provisional`. This is load-bearing for guided repair: a user's hand-aligned
   `provisionalDy` is exactly what gets drawn, with nothing re-searching around it. **Freezing
-  must never move into the draw path** (`assemble`, `fullComposite`, `exportPDF`, or anywhere
-  `update(_:)` touches) — it would re-center its ±16 px window on the user's own value and can
+  must never move into the draw path** (`assemble`, `fullComposite`, `exportPDF`, or the
+  re-assembly after `openStitch` / `applyRepair`) — it would re-center its ±16 px window on the user's own value and can
   silently move it, undoing a repair the next time the app opens. See
   `docs/logs/2026-08-18-01-frozen-geometry.md` and `[GR-1]` in `DECISIONS.md`.
 - **A SwiftUI `.frame(w,h).clipped()` thumbnail can still report an inflated tap/accessibility
