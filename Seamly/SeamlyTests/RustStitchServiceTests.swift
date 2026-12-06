@@ -1,5 +1,6 @@
 import Foundation
 import StitchKit
+import Synchronization
 import Testing
 @testable import Seamly
 
@@ -117,32 +118,34 @@ struct RustStitchServiceTests {
         #expect(try await fixture.service.openStitch(id: fixture.id) == opened)
     }
 
-    @Test func callerLeavingMidRequestNeverLosesOrInventsASave() async throws {
-        // The Swift task is cancelled immediately after starting. Rust either stops before
-        // replacing (CancellationError, bytes unchanged) or completes the save and returns it.
-        // The deterministic halves live in the bridge's unit tests; this proves both outcomes
-        // reach Swift honestly through the generated await.
-        for _ in 0..<8 {
-            let fixture = try Fixture()
-            defer { fixture.remove() }
-            let opened = try await fixture.service.openStitch(id: fixture.id)
-            let service = fixture.service, id = fixture.id, batch = fixture.batch(adjustFirstJoinTo: 1300)
-            let task = Task { try await service.applyRepair(id: id, revision: opened.revision, batch: batch) }
-            task.cancel()
-            let outcome = await task.result
-            let reopened = try await fixture.service.openStitch(id: fixture.id)
-            #expect(reopened.session == (try fixture.store.readManifest(for: fixture.id)))
-            switch outcome {
-            case .success(let saved):
-                #expect(saved == reopened)
-                #expect(saved.session.seams[0].provisionalDy == 1300)
-            case .failure(let error):
-                #expect(error is CancellationError)
-                #expect(try fixture.manifestBytes() == fixture.originalBytes)
-                #expect(reopened == opened)
-            }
+    @Test func callerThatLeftAfterTheSaveCompletedStillGetsTheSavedSnapshot() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let opened = try await fixture.service.openStitch(id: fixture.id)
+        // The seam cancels the calling task after Rust has replaced the manifest and returned,
+        // before applyRepair resumes: a real save whose caller has already left.
+        let caller = CallerTask()
+        let service = RustStitchService(appContainer: fixture.container) {
+            caller.handle.withLock { $0?.cancel() }
         }
+        let id = fixture.id, batch = fixture.batch(adjustFirstJoinTo: 1300)
+        // The suite is @MainActor, so the task cannot start before its handle is stored.
+        let task = Task { try await service.applyRepair(id: id, revision: opened.revision, batch: batch) }
+        caller.handle.withLock { $0 = task }
+
+        let saved = try await task.value
+
+        #expect(task.isCancelled)
+        #expect(saved.session.seams[0].provisionalDy == 1300)
+        #expect(saved.revision != opened.revision)
+        #expect(saved.session == (try fixture.store.readManifest(for: fixture.id)))
+        #expect(try await fixture.service.openStitch(id: fixture.id) == saved)
     }
+}
+
+/// The calling task's handle, shared with the service's seam.
+private final class CallerTask: Sendable {
+    let handle = Mutex<Task<OpenedStitch, any Error>?>(nil)
 }
 
 /// A Stitch written by the current Swift publisher into a throwaway app container.

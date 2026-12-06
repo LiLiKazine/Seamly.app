@@ -91,6 +91,19 @@ nonisolated enum StitchServiceError: Error, Equatable, Sendable {
 nonisolated struct RustStitchService: StitchServicing {
     /// The app's own container; Stitches live under `sessions/<id>/`.
     let appContainer: URL
+    /// Test seam: runs inside the independent call task after Rust has returned successfully
+    /// and before the caller resumes. Production never sets it.
+    private let afterBridgeReturns: @Sendable () -> Void
+
+    init(appContainer: URL) {
+        self.init(appContainer: appContainer, afterBridgeReturns: {})
+    }
+
+    /// For tests only: lets a test cancel the calling task after a real save has completed.
+    init(appContainer: URL, afterBridgeReturns: @escaping @Sendable () -> Void) {
+        self.appContainer = appContainer
+        self.afterBridgeReturns = afterBridgeReturns
+    }
 
     @concurrent
     func openStitch(id: UUID) async throws -> OpenedStitch {
@@ -101,6 +114,8 @@ nonisolated struct RustStitchService: StitchServicing {
         return try Self.opened(snapshot)
     }
 
+    /// If Rust's saved records then fail to map onto `StitchSession`, this throws `.unreadable`
+    /// even though the save stands on disk.
     @concurrent
     func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
         let bridgeBatch = try Self.bridgeBatch(batch)
@@ -122,8 +137,11 @@ nonisolated struct RustStitchService: StitchServicing {
         // BoltFFI 0.32.1 can release a cancelled future before its next poll. The independent
         // task owns the generated await through normal completion; Rust decides whether a
         // cancellation still stops the work.
+        let afterBridgeReturns = afterBridgeReturns
         let call = Task.detached(priority: Task.currentPriority) {
-            try await operation(request)
+            let snapshot = try await operation(request)
+            afterBridgeReturns()
+            return snapshot
         }
         do {
             return try await withTaskCancellationHandler {
