@@ -9,3 +9,11 @@ stitch-core = { path = "../stitch-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+[features]
+# Test-only seam (`StitchRepository::with_replace_fault`); enabled for this crate's own tests
+# through the self dev-dependency below, never in a normal build.
+fault-injection = []
+
+[dev-dependencies]
+stitch-store = { path = ".", features = ["fault-injection"] }

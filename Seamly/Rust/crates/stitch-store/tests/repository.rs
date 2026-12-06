@@ -524,6 +524,27 @@ fn missing_stitch_is_not_recreated() {
 }
 
 #[test]
+fn stitch_deleted_during_save_is_not_found_and_not_recreated() {
+    let container = Container::with_swift_manifest();
+    let repository = container.repository();
+    let revision = repository.open_stitch(stitch_id()).unwrap().revision;
+
+    // A delete lands after the reread and temp write, just before replacement.
+    let result = repository.apply_repair(stitch_id(), &revision, &mixed_batch(), || {
+        fs::remove_dir_all(container.folder()).unwrap();
+        false
+    });
+    assert!(
+        matches!(result, Err(StoreError::NotFound { .. })),
+        "{result:?}"
+    );
+    assert!(
+        !container.folder().exists(),
+        "the deleted Stitch was recreated"
+    );
+}
+
+#[test]
 fn invalid_repair_and_garbage_revision_leave_manifest_unchanged() {
     let container = Container::with_swift_manifest();
     let repository = container.repository();

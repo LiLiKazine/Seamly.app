@@ -135,6 +135,7 @@ impl std::error::Error for StoreError {
 
 /// A canonical container path and a Stitch in it.
 type LockKey = (PathBuf, StitchId);
+#[cfg(feature = "fault-injection")]
 type ReplaceFault = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 
 /// The app-owned store of saved Stitches: `<container>/sessions/<UUID>/manifest.json`, the
@@ -145,6 +146,7 @@ type ReplaceFault = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
 #[derive(Clone)]
 pub struct StitchRepository {
     container: PathBuf,
+    #[cfg(feature = "fault-injection")]
     replace_fault: Option<ReplaceFault>,
 }
 
@@ -160,13 +162,15 @@ impl StitchRepository {
     pub fn new(app_container: PathBuf) -> Self {
         Self {
             container: app_container,
+            #[cfg(feature = "fault-injection")]
             replace_fault: None,
         }
     }
 
-    /// Test seam: runs `fault` after the temp manifest is written and before replacement; an
-    /// error is treated as a failed write. Not part of the production API.
-    #[doc(hidden)]
+    /// Test seam, compiled only with the `fault-injection` feature (this crate's own tests):
+    /// runs `fault` after the temp manifest is written and before replacement, and treats an
+    /// error as a failed write.
+    #[cfg(feature = "fault-injection")]
     pub fn with_replace_fault(
         app_container: PathBuf,
         fault: impl Fn() -> io::Result<()> + Send + Sync + 'static,
@@ -218,8 +222,14 @@ impl StitchRepository {
         })?;
 
         sweep_leftover_temps(&folder);
-        let write_failed = |source| StoreError::WriteFailed { id, source };
+        // The folder vanishing after the reread (a delete racing this save) is a missing Stitch,
+        // not a failed write; nothing here recreates it.
+        let write_failed = |source: io::Error| match source.kind() {
+            io::ErrorKind::NotFound => StoreError::NotFound { id },
+            _ => StoreError::WriteFailed { id, source },
+        };
         let temp = TempManifest::write(&folder, &new_bytes).map_err(write_failed)?;
+        #[cfg(feature = "fault-injection")]
         if let Some(fault) = &self.replace_fault {
             fault().map_err(write_failed)?;
         }
