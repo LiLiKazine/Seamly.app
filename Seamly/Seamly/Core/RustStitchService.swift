@@ -92,18 +92,22 @@ nonisolated struct RustStitchService: StitchServicing {
     /// The app's own container; Stitches live under `sessions/<id>/`.
     let appContainer: URL
     /// Test seam: runs inside the independent call task after Rust has returned successfully
-    /// and before the caller resumes. Production never sets it.
+    /// and before the caller resumes. Only the `#if DEBUG` initializer sets it; otherwise a no-op.
     private let afterBridgeReturns: @Sendable () -> Void
 
     init(appContainer: URL) {
-        self.init(appContainer: appContainer, afterBridgeReturns: {})
+        self.appContainer = appContainer
+        self.afterBridgeReturns = {}
     }
 
+    #if DEBUG
     /// For tests only: lets a test cancel the calling task after a real save has completed.
+    /// Debug-only so release code cannot reach it.
     init(appContainer: URL, afterBridgeReturns: @escaping @Sendable () -> Void) {
         self.appContainer = appContainer
         self.afterBridgeReturns = afterBridgeReturns
     }
+    #endif
 
     @concurrent
     func openStitch(id: UUID) async throws -> OpenedStitch {

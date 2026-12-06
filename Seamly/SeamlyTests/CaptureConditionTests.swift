@@ -186,7 +186,7 @@ struct CaptureConditionTests {
     /// one would be its own regression.
     @Test func anErrorWithARealMessageKeepsIt() {
         let localized = CaptureModel.CaptureError.notFound
-        #expect(CaptureCondition.message(for: localized) == "That capture is no longer available.")
+        #expect(CaptureCondition.message(for: localized) == "This capture is no longer available.")
 
         let cocoa = NSError(
             domain: NSCocoaErrorDomain,

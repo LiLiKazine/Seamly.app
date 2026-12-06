@@ -140,6 +140,29 @@ The extension is also under a hard **~50 MB** footprint ceiling: hold at most on
 `autoreleasepool` per frame, keep everything else 1-D, and never add an encoder or a GPU
 `CIContext` to the hot path.
 
+### Rust owns saved-Stitch repair
+
+The app store's manifests are written by Swift once (publication) and then repaired only by Rust
+(`Seamly/Rust/crates/stitch-store`, reached through `stitch-bridge` and `Core/RustStitchService`).
+Two rules keep the two writers from colliding:
+
+1. **Every Swift write, delete, or initial publication to the app store runs inside
+   `StitchStoreCoordinator.withExclusiveAccess`** — `publishing: true` for an initial publication
+   (`MediaImporter.write`, the App Group import, `PhotoImportWorkflow`, `DebugSeed`). Without it
+   Rust can open a Stitch whose geometry is not yet frozen, or a delete races a save. Rust locks
+   only its own saves, and each window has its own `CaptureModel`, so window state cannot order
+   this — one coordinator per app store does.
+2. **Repair saves only through `CaptureModel.applyRepair` → Rust**, as one batch against the
+   revision it opened. Never rewrite a saved manifest from Swift.
+
+**The manifest is a shared contract.** `stitch-store`'s `manifest.rs` mirrors `StitchSession`'s
+Codable and rejects unknown keys, because a save rewrites the whole file and would otherwise drop
+a field it does not know. Change `StitchSession`'s Codable and `manifest.rs` in the same change,
+and regenerate the golden `Seamly/Rust/crates/stitch-store/tests/fixtures/swift-manifest.json`
+from Swift's real publisher:
+`SEAMLY_REGENERATE_MANIFEST_GOLDEN=1 swift test --package-path Seamly/StitchKit --filter SharedManifestContractTests`,
+then run the cargo tests. Never hand-edit the golden.
+
 ### Stitching approach
 
 No Vision. `VNTranslationalImageRegistrationRequest` is *not* used — its global registration
@@ -210,8 +233,14 @@ go to `Diagnostics` (unified log + a durable App Group file `DiagnosticsView` re
 # They are GitHub Release assets, not committed; see "Fixtures" below.
 scripts/fetch-fixtures.sh
 
-# Generate the local Apple binding package before an Xcode build.
+# Generate the local Apple binding package before an Xcode build — and again after any
+# change under Seamly/Rust, which the app links through it.
 scripts/build-rust-apple.sh
+
+# Rust workspace (Seamly/Rust/crates/*)
+cargo fmt --manifest-path Seamly/Rust/Cargo.toml --all --check
+cargo clippy --manifest-path Seamly/Rust/Cargo.toml --workspace --all-targets -- -D warnings
+cargo test --manifest-path Seamly/Rust/Cargo.toml --workspace
 
 # StitchKit tests — the fast, primary loop (no simulator, no signing).
 swift test --package-path Seamly/StitchKit
@@ -269,7 +298,11 @@ team under *Signing & Capabilities*, ▶ Run. No API keys or configuration neede
   `BatchStitcher` (order recovery + manifest), `Compositor` (assembly, PDF),
   `StitchSession`/`SessionStore`/`KeyframeIO`/`Diagnostics` (persistence),
   `AppGroup` (identifiers shared with the extension)
+- **Rust:** `Seamly/Rust/crates/` — `stitch-core` (Photos planner, saved-Stitch model, repairable joins, repair
+  rules), `stitch-store` (manifest codec, open, atomic repair save), `stitch-bridge` (the BoltFFI
+  surface `scripts/build-rust-apple.sh` packages for Swift)
 - **App:** `Seamly/Seamly/` — `AppShell` (routing), `Core/` (`CaptureModel`,
+  `RustStitchService` (open/repair through Rust), `StitchStoreCoordinator` (the app-store gate),
   `StitchAssembler`, `MediaImporter`, `Capture+Design`, `AppGroup+Observer`), `DesignSystem/`
   (`Tokens/SeamlyTokens`, `Components/` — 20 components in seven folders — plus
   `CaptureGeometry` (the one coordinate space), `CaptureView` (the shared capture surface),

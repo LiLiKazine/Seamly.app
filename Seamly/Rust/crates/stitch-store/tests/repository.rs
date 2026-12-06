@@ -262,6 +262,44 @@ fn swift_manifest_round_trips_through_open_and_repair() {
     );
 }
 
+/// The field-preservation oracle: confirming one join changes exactly the one flag it clears,
+/// and every other value Swift wrote — at every depth — comes back as it went in. Compared as
+/// JSON values rather than as `SavedStitch`, so a key the codec forgets to carry fails here even
+/// though both sides of a model comparison would have lost it alike.
+#[test]
+fn a_confirm_only_repair_rewrites_nothing_but_the_confirmed_flag() {
+    let container = Container::with_swift_manifest();
+    let repository = container.repository();
+    let opened = repository.open_stitch(stitch_id()).unwrap();
+    repository
+        .apply_repair(stitch_id(), &opened.revision, &confirm_batch(1), || false)
+        .unwrap();
+
+    let mut expected: serde_json::Value = serde_json::from_slice(SWIFT_MANIFEST).unwrap();
+    assert_eq!(
+        expected["seams"][1]["isLowConfidence"], true,
+        "golden flags join 1"
+    );
+    expected["seams"][1]["isLowConfidence"] = false.into();
+    let written: serde_json::Value = serde_json::from_slice(&container.manifest()).unwrap();
+    assert_eq!(numbers_as_f64(written), numbers_as_f64(expected));
+}
+
+/// Swift writes whole doubles as `3` and Rust as `3.0`; they are the same value to both decoders.
+fn numbers_as_f64(value: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Number(n) => Value::from(n.as_f64().unwrap()),
+        Value::Array(items) => Value::Array(items.into_iter().map(numbers_as_f64).collect()),
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (k, numbers_as_f64(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 #[test]
 fn rust_written_manifest_follows_swift_encoding_rules() {
     let container = Container::with_swift_manifest();
@@ -356,6 +394,52 @@ fn unreadable_manifests_are_rejected_on_open() {
             golden.replace("2026-11-30T00:53:20Z", "yesterday"),
         ),
         ("bad uuid", golden.replace(STITCH, "not-a-uuid")),
+        // A key this codec does not know would be dropped by the next save's rewrite, so it must
+        // not open at all — at the top level or nested at any depth.
+        (
+            "unknown top-level key",
+            golden.replacen('{', "{\"aNewField\":1,", 1),
+        ),
+        (
+            "unknown keyframe key",
+            golden.replace(
+                "\"filename\":\"kf-0002.bgra\"",
+                "\"filename\":\"kf-0002.bgra\",\"focus\":true",
+            ),
+        ),
+        (
+            "unknown seam key",
+            golden.replace("\"fromIndex\":1,", "\"fromIndex\":1,\"note\":\"x\","),
+        ),
+        (
+            "unknown segment break key",
+            golden.replace(
+                "\"afterKeyframeIndex\":3,",
+                "\"afterKeyframeIndex\":3,\"at\":0,",
+            ),
+        ),
+        (
+            "unknown chrome record key",
+            golden.replace(
+                &format!("\"keyframeID\":\"{}\"", FRAMES[1]),
+                &format!("\"keyframeID\":\"{}\",\"source\":\"user\"", FRAMES[1]),
+            ),
+        ),
+        (
+            "unknown measurement key",
+            golden.replace(
+                "\"topConfidence\":0.95",
+                "\"topConfidence\":0.95,\"left\":0",
+            ),
+        ),
+        (
+            "unknown insets key",
+            golden.replacen("\"top\":141}", "\"top\":141,\"left\":0}", 1),
+        ),
+        (
+            "unknown override key",
+            golden.replace("{\"bottom\":90}", "{\"bottom\":90,\"left\":0}"),
+        ),
     ];
     for (name, bytes) in cases {
         assert_ne!(bytes.as_bytes(), SWIFT_MANIFEST, "{name}: case must mutate");

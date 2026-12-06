@@ -9,6 +9,10 @@
 //!   reads as `None`, as Swift's `decodeIfPresent` does;
 //! - `manifestFormat` is required, so a manifest from before the keyframe-chrome schema is
 //!   rejected instead of defaulted;
+//! - an unknown key at any level is rejected (`deny_unknown_fields`), because a save rewrites
+//!   the whole manifest from these DTOs: a field Swift added and this codec did not would be
+//!   silently dropped on every repair. Change `StitchSession`'s Codable and this module together,
+//!   and regenerate the golden (`SharedManifestContractTests`);
 //! - `keyframeChrome` is written sorted by uppercase frame id, and UUIDs are written uppercase;
 //! - `createdAt` is kept as the original string, checked only for Swift's ISO-8601 shape;
 //! - chrome ownership and confidence are validated on both decode and encode.
@@ -28,8 +32,8 @@ use stitch_core::{
 /// Why bytes are not a manifest the current build can read, or a Stitch cannot be written.
 #[derive(Debug)]
 pub enum ManifestError {
-    /// Not JSON, a missing or mistyped field, or an unknown enum value (including an unknown
-    /// `manifestFormat`).
+    /// Not JSON, a missing, mistyped or unknown field, or an unknown enum value (including an
+    /// unknown `manifestFormat`).
     Json(serde_json::Error),
     InvalidId(IdParseError),
     /// `createdAt` is not an ISO-8601 internet date-time, which Swift's decoder would reject.
@@ -145,6 +149,7 @@ fn is_internet_date_time(value: &str) -> bool {
 // --- DTOs: fields in JSON-key byte order -----------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ManifestDto {
     #[serde(rename = "bottomTrim")]
     bottom_trim: i64,
@@ -176,6 +181,7 @@ struct ManifestDto {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KeyframeChromeDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     automatic: Option<MeasurementDto>,
@@ -190,6 +196,7 @@ struct KeyframeChromeDto {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct MeasurementDto {
     #[serde(rename = "bottomConfidence")]
     bottom_confidence: f64,
@@ -199,12 +206,14 @@ struct MeasurementDto {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct InsetsDto {
     bottom: i64,
     top: i64,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct OverrideDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bottom: Option<i64>,
@@ -213,6 +222,7 @@ struct OverrideDto {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KeyframeDto {
     filename: String,
     id: String,
@@ -224,6 +234,7 @@ struct KeyframeDto {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SeamDto {
     confidence: f64,
     #[serde(rename = "fromIndex")]
@@ -237,6 +248,7 @@ struct SeamDto {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SegmentBreakDto {
     #[serde(rename = "afterKeyframeIndex")]
     after_keyframe_index: i64,

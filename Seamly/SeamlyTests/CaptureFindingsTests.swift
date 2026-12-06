@@ -89,8 +89,8 @@ struct CaptureFindingsTests {
     }
 
     /// Nothing overlaps across a break, so `Compositor.plan` ignores that seam when laying the
-    /// strip out — dragging it would move nothing. `RepairableJoins.walkable` excludes it for
-    /// the same reason, and so must this.
+    /// strip out — dragging it would move nothing. Rust's repairable joins (`OpenedStitch.joins`)
+    /// exclude it for the same reason, and so must this.
     @Test func aFlaggedSeamAcrossABreakIsNotASeamFinding() {
         let all = findings(session(count: 4, flagged: [1], breaksAfter: [1]))
         #expect(all.filter { $0.kind == .seam }.isEmpty)

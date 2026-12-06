@@ -532,7 +532,7 @@ final class CaptureModel {
         case notFound
         var errorDescription: String? {
             switch self {
-            case .notFound: "That capture is no longer available."
+            case .notFound: "This capture is no longer available."
             }
         }
     }
@@ -627,6 +627,12 @@ final class CaptureModel {
             }
             captures.removeAll { $0.id == id }
         }
+    }
+
+    /// Log a defect a caller found and has already turned into a sentence for the screen.
+    /// `Diagnostics` is the only window into a device failure.
+    func logDiagnostic(_ message: String) {
+        diag.log(message)
     }
 
     /// Whether a repair may be opened on `id` now: false while Swift is still publishing it (in

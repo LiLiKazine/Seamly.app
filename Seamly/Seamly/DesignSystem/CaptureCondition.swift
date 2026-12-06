@@ -119,7 +119,8 @@ nonisolated enum CaptureCondition: Equatable {
     /// A clean capture offers it too — quietly. This app's own history is that a green verdict has
     /// been confidently wrong, so flagged-only entry would leave a visibly bad stitch with no
     /// recourse but re-recording. Whether there is actually a join to drag is a question about the
-    /// session, not about this verdict, and belongs to `RepairableJoins`.
+    /// saved Stitch, not about this verdict, and belongs to Rust's repairable joins
+    /// (`OpenedStitch.joins`).
     var offersLiningUp: Bool {
         switch self {
         case .clean: true
@@ -192,21 +193,21 @@ nonisolated extension CaptureCondition {
     }
 
     /// Rust's saved-Stitch failures. `detail` is diagnostic text for `Diagnostics` and is never
-    /// shown.
+    /// shown. "Stitch" is the code's noun; on screen the object is a *capture*, as everywhere else.
     private static func stitchServiceMessage(for error: StitchServiceError) -> String {
         switch error {
         case .notFound:
-            "This Stitch is no longer available."
+            "This capture is no longer available."
         case .staleRevision:
-            "This Stitch changed in another window. Reopen it to review the latest version."
+            "This capture changed in another window. Reopen it to review the latest version."
         case .readFailed, .unreadable:
-            "What was saved about this Stitch couldn't be read."
+            "What was saved about this capture couldn't be read."
         case .invalidRepair:
-            "These answers no longer fit this Stitch, so nothing was saved."
+            "These answers no longer fit this capture, so nothing was saved."
         case .writeFailed:
             "Your changes couldn't be saved. Try again."
         case .unexpected:
-            "Something went wrong with this Stitch. Reopen it and try again."
+            "Something went wrong with this capture. Reopen it and try again."
         }
     }
 

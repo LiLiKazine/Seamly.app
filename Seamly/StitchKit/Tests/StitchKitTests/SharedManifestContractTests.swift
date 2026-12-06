@@ -5,8 +5,11 @@ import Foundation
 /// Rust's `stitch-store` reads and rewrites the manifests Swift publishes. Its round-trip test
 /// opens a golden manifest, and that golden must be real output of Swift's current publisher —
 /// so this test asserts `SessionStore.writeManifest` still produces exactly those bytes for a
-/// fixed session. If the format changes on purpose, regenerate the golden from this session and
-/// rerun `cargo test -p stitch-store`; if it changes by accident, the two sides have drifted.
+/// fixed session. If the format changes on purpose, regenerate the golden by running this suite
+/// with `SEAMLY_REGENERATE_MANIFEST_GOLDEN=1`, update `stitch-store`'s `manifest.rs` to match (it
+/// rejects unknown keys, so the new golden will not open until it does), and rerun
+/// `cargo test --manifest-path Seamly/Rust/Cargo.toml --workspace`. If it changes by accident,
+/// the two sides have drifted.
 @Suite struct SharedManifestContractTests {
     /// `Seamly/Rust/crates/stitch-store/tests/fixtures/swift-manifest.json`, from this file.
     private static let goldenURL = URL(fileURLWithPath: #filePath)
@@ -89,6 +92,10 @@ import Foundation
 
         try store.writeManifest(session)
         let written = try Data(contentsOf: store.manifestURL(in: store.folder(for: session.id)))
+        if ProcessInfo.processInfo.environment["SEAMLY_REGENERATE_MANIFEST_GOLDEN"] == "1" {
+            // An intentional format change: the publisher's bytes become the new golden.
+            try written.write(to: Self.goldenURL, options: .atomic)
+        }
         let golden = try Data(contentsOf: Self.goldenURL)
 
         #expect(

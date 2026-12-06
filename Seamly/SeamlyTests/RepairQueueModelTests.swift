@@ -474,6 +474,27 @@ struct RepairQueueModelTests {
         #expect(saved.chromeValueForEditing(.top, keyframeID: fixture.keyframes[1].id) == 44)
     }
 
+    /// A held join answer the queue's snapshot does not list must fail the whole save rather than
+    /// be skipped — skipping it would report success without that answer. Reached here by a save
+    /// whose returned snapshot lists no joins, leaving the on-screen alignment for a join the
+    /// queue's version no longer describes.
+    @Test func aHeldJoinMissingFromTheSnapshotFailsTheSaveInsteadOfDroppingIt() async throws {
+        let fixture = try await makeCapture(flagged: [0])
+        let queue = await openQueue(fixture, at: .join(0))
+        queue.setDy(150)
+        fixture.service.stripJoinsFromNextApply()
+        #expect(await queue.commit())
+        #expect(fixture.service.applies == 1)
+
+        queue.setDy(160)
+        #expect(queue.hasPendingEdits)
+        #expect(await queue.commit() == false, "a batch missing an answer must not report saved")
+        #expect(queue.saveError == CaptureCondition.message(for: StitchServiceError.invalidRepair(detail: "")))
+        #expect(queue.hasPendingEdits, "the answer stays held")
+        #expect(fixture.service.applies == 1, "nothing is sent to Rust")
+        #expect(try fixture.manifest().seams[0].provisionalDy == 150)
+    }
+
     /// Two windows, one Stitch. B opened before A saved: B's save is refused with the conflict
     /// sentence, A's save stands, and B cannot submit again until it reopens.
     @Test func aStaleQueueInAnotherWindowCannotOverwriteOrResubmit() async throws {
@@ -491,7 +512,7 @@ struct RepairQueueModelTests {
         #expect(savedByA.seams[0].provisionalDy == 150)
 
         #expect(await queueB.commit() == false)
-        #expect(queueB.saveError == "This Stitch changed in another window. Reopen it to review the latest version.")
+        #expect(queueB.saveError == "This capture changed in another window. Reopen it to review the latest version.")
         #expect(queueB.isStale)
         #expect(queueB.hasPendingEdits)
         #expect(try fixture.manifest() == savedByA, "the first save must stand")
@@ -500,7 +521,7 @@ struct RepairQueueModelTests {
         queueB.clearSaveError()
         #expect(await queueB.commit() == false)
         #expect(serviceB.applies == 1, "a stale queue must not submit again without reopening")
-        #expect(queueB.saveError == "This Stitch changed in another window. Reopen it to review the latest version.")
+        #expect(queueB.saveError == "This capture changed in another window. Reopen it to review the latest version.")
         #expect(try fixture.manifest() == savedByA)
 
         await queueB.reopen()
@@ -581,6 +602,7 @@ private final class CountingStitchService: StitchServicing {
         var opens = 0
         var applies = 0
         var nextApplyFailure: StitchServiceError?
+        var stripJoinsFromNextApply = false
     }
 
     let real: RustStitchService
@@ -597,6 +619,11 @@ private final class CountingStitchService: StitchServicing {
         state.withLock { $0.nextApplyFailure = error }
     }
 
+    /// The next successful save returns its snapshot with no joins listed.
+    func stripJoinsFromNextApply() {
+        state.withLock { $0.stripJoinsFromNextApply = true }
+    }
+
     func openStitch(id: UUID) async throws -> OpenedStitch {
         state.withLock { $0.opens += 1 }
         return try await real.openStitch(id: id)
@@ -609,6 +636,11 @@ private final class CountingStitchService: StitchServicing {
             return state.nextApplyFailure
         }
         if let failure { throw failure }
-        return try await real.applyRepair(id: id, revision: revision, batch: batch)
+        let saved = try await real.applyRepair(id: id, revision: revision, batch: batch)
+        let strip = state.withLock { state -> Bool in
+            defer { state.stripJoinsFromNextApply = false }
+            return state.stripJoinsFromNextApply
+        }
+        return strip ? OpenedStitch(session: saved.session, joins: [], revision: saved.revision) : saved
     }
 }

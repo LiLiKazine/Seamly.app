@@ -125,8 +125,8 @@ nonisolated enum CaptureFindings {
         }
 
         // Seams the engine wasn't sure about. `destY(forJoin:)` is `nil` across a segment
-        // break, which is the same exclusion `RepairableJoins.walkable` makes and for the same
-        // reason: nothing overlaps there, so dragging it would move nothing.
+        // break, which is the same exclusion Rust's repairable joins (`OpenedStitch.joins`) make
+        // and for the same reason: nothing overlaps there, so dragging it would move nothing.
         for seam in session.seams.filter(\.isLowConfidence).sorted(by: { $0.fromIndex < $1.fromIndex }) {
             guard let destY = placement.destY(forJoin: seam.fromIndex) else { continue }
             drafts.append(Draft(

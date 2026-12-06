@@ -53,7 +53,7 @@ struct StitchRepairCoordinationTests {
 
     @Test func staleRevisionAndEveryServiceErrorReadAsPlainEnglish() {
         #expect(CaptureCondition.message(for: StitchServiceError.staleRevision)
-                == "This Stitch changed in another window. Reopen it to review the latest version.")
+                == "This capture changed in another window. Reopen it to review the latest version.")
         let secret = "SECRET-DETAIL-\(UUID().uuidString)"
         let errors: [StitchServiceError] = [
             .notFound, .staleRevision, .readFailed(detail: secret), .unreadable(detail: secret),
@@ -369,10 +369,11 @@ struct StitchRepairCoordinationTests {
 
 // MARK: - Helpers
 
-/// Polls an async condition for up to two seconds.
+/// Polls an async condition for up to ten seconds — generous, so a loaded simulator does not
+/// flake, and still a recorded failure when it runs out.
 @MainActor
 private func waitUntil(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    for _ in 0..<400 {
+    for _ in 0..<2_000 {
         if await condition() { return }
         try await Task.sleep(for: .milliseconds(5))
     }

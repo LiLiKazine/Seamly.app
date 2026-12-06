@@ -274,10 +274,16 @@ final class RepairQueueModel {
         var batch = StitchRepairBatch()
         for (joinIndex, dy) in editedDy {
             guard let join = opened.joins.first(where: { $0.fromIndex == joinIndex }) else {
-                // Unreachable: `editedDy` is only set where a `JoinAlignment` was built from this
-                // snapshot's joins, and the snapshot only changes after a successful save clears
-                // `editedDy`.
-                continue
+                // A held answer for a join this snapshot does not list. Skipping it would save the
+                // rest and report success without this answer, so the whole batch fails instead:
+                // nothing goes to Rust, and every answer stays held.
+                model.logDiagnostic(
+                    "repair: \(captureID.uuidString.prefix(8)) held join \(joinIndex) is not in the opened snapshot; batch not sent"
+                )
+                saveError = CaptureCondition.message(
+                    for: StitchServiceError.invalidRepair(detail: "join \(joinIndex) not in snapshot")
+                )
+                return false
             }
             batch.joins[StitchRepairBatch.JoinKey(upper: join.upper, lower: join.lower)] =
                 dy == join.dy ? .confirm : .adjust(dy)

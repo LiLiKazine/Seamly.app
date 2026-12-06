@@ -24,8 +24,9 @@ struct ReviewScreen: View {
     @State private var jump: CaptureJump?
     @State private var jumpToken = 0
 
-    /// Where the fresh Rust open of this capture stands. Repair is offered only once it has
-    /// succeeded: until then the cached capture may be older than what another window saved.
+    /// Where the fresh Rust open of this capture stands. Repair and Export are offered only once
+    /// it has succeeded: until then the cached capture may be older than what another window
+    /// saved, and exporting it would hand out a version that is no longer the saved one.
     private enum Freshness: Equatable {
         case opening
         case open
@@ -101,12 +102,16 @@ struct ReviewScreen: View {
         freshness == .open && model.isRepairable(captureID)
     }
 
+    /// Export reads the capture this screen renders, so it waits for the same fresh open. A failed
+    /// open keeps it off, with `openFailure` saying why.
+    private var canExport: Bool { freshness == .open }
+
     /// The first finding to repair, or `nil` when there is nothing to offer yet.
     private func repairStart(_ capture: Capture) -> Finding? {
         canRepair ? capture.findings.first : nil
     }
 
-    /// Why repair is not on offer, when the fresh open failed.
+    /// Why repair and export are not on offer, when the fresh open failed.
     @ViewBuilder
     private var openFailure: some View {
         if case .failed(let message) = freshness {
@@ -134,6 +139,7 @@ struct ReviewScreen: View {
                 IconButton(symbol: "slider.horizontal.3", label: "Repair") { onRepair(first.target) }
             }
             IconButton(symbol: "square.and.arrow.up", label: "Export", action: onExport)
+                .disabled(!canExport)
         }
     }
 
@@ -246,6 +252,7 @@ struct ReviewScreen: View {
                 .disabled(repairStart(capture) == nil)
                 .frame(maxWidth: .infinity)
                 SeamlyButton("Export", symbol: "square.and.arrow.up", action: onExport)
+                    .disabled(!canExport)
                     .frame(maxWidth: .infinity)
             }
             .padding(SeamlySpace.s5)
