@@ -1,6 +1,6 @@
 # 2026-12-04-01: Rust migration and Photos milestone
 
-**Status:** Implemented for the Photos milestone
+**Status:** Implemented for the Photos and Stitch repair milestones
 
 ## Context
 
@@ -31,6 +31,11 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - The Photos picker stages images in selection order. The Library offers retry for a saved source set and shows the resulting Stitch once its manifest is published. Swift uses the existing session format to render and repair the result.
 - Drafted the [saved Stitch and join repair design](../superpowers/specs/2026-12-04-rust-stitch-repair-design.md) for the next cutover.
 - Recorded the approved save-time version check and added the [Stitch repair implementation plan](../superpowers/plans/2026-12-06-rust-stitch-repair.md).
+- Added the `stitch-core` saved-Stitch model and repair rules. A confirmed join keeps its stored offset exactly. An adjusted join is clamped to bounds taken from the chrome in force before the batch's bar answers. Bar answers apply top before bottom.
+- Added the `stitch-store` crate. It reads and writes the same manifest fields as Swift's `StitchSession`. The revision is the SHA-256 of the exact manifest bytes. A save rereads the manifest under a process-wide per-Stitch lock, rejects a stale revision, and replaces the file atomically.
+- `stitch-bridge` opens and repairs saved Stitches on its own Rust worker through BoltFFI. Swift's `RustStitchService` maps the result into the existing `StitchSession` projection, so the Swift renderer is unchanged.
+- Added `StitchStoreCoordinator`, a process-wide per-Stitch gate for the app container. `CaptureModel.openStitch` and `applyRepair` run inside it. So do delete and every Swift initial publication: video and Photos import, the App Group broadcast import with its freeze, and `DebugSeed`.
+- Review and the repair queue open the Stitch through Rust before they offer anything to act on. The queue resolves its start by `Finding.Target` and saves all answers as one batch at Done. A stale save shows "This Stitch changed in another window. Reopen it to review the latest version." and offers Reopen or Discard and close. `CaptureModel.update(_:)`, the Swift whole-manifest write, is gone.
 
 ## What was discovered
 
@@ -44,6 +49,14 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - A Library retry sends its result to the source screen that initiated it. Leaving that screen cancels presentation. The Stitch stays saved if its manifest was already published.
 - Converting a toolbar estimate from sampled rows to pixels can add padding that makes it exceed the permitted frame area. The planner omits that estimate when its fallback also exceeds the limit, so the connected Stitch can be saved.
 - Seamly is pre-release, so the repair milestone can start with fresh app data. Swift and Rust still share a storage contract within the same build while Swift publishes new Stitches and Rust opens and repairs them.
+- Each `WindowGroup` scene owns its own `CaptureModel`, so a per-model lock could not keep two windows apart. Same-Stitch coordination has to be process-wide, both in Rust (a lock registry keyed by container and Stitch ID) and in Swift (`StitchStoreCoordinator`).
+- Swift publication writes the manifest twice: once on import and again when it freezes the seams. A Rust open between the two writes would see unfrozen geometry. Publication therefore holds the gate across both writes.
+- A cancellation can arrive after the save is published. The bridge returns success in that case, and `applyRepair` returns the saved snapshot even when the Swift caller has already left. Reporting it as cancelled would hide a save that stands.
+- Rust adds a chrome record only for the frame a bar answer targets. Swift's old path added an empty record for every frame. Both resolve to the same chrome, so only the record count differs. A golden manifest from Swift's encoder, together with a Swift test that decodes a Rust-written manifest, ties the two codecs to one build.
+- Verification on 2026-12-06 at `3b56f44`: `cargo fmt --check` and `clippy -D warnings` were clean. `cargo test --release -- --include-ignored` passed 44 tests with the full-resolution fixtures installed. `swift test -c release` passed 158 StitchKit tests and 32 harness tests. The `Seamly` scheme passed 164 tests on an iPhone 17 simulator running iOS 26.5. The unsigned `generic/platform=iOS` build embedded and linked `SeamlyBroadcast.appex`.
+- The known issue remains: `RealDeviceStitchTests.cleanDownwardScrollStitchesIntoOneSegment` still records one `withKnownIssue`, because the `RealDevice/baidu-*` capture has fast-flick gaps. It needs a clean real capture to pass.
+- Manual acceptance used fresh iPhone 17 and iPad Pro 11-inch (M5) simulators on iOS 26.5, with the seeded misaligned capture. Through Review, adjusting the join from 420 to 360 px saved `provisionalDy` 360 with `isLowConfidence` false. After relaunch the app showed 300 × 1060 px, and only `seams` had changed in the manifest. Through Home's margin marker, confirming the unchanged join kept 420 and cleared the flag. Both exported PNGs matched the composite predicted from the manifest pixel for pixel. In two iPad windows, the second save showed the conflict sentence and left the first window's save on disk. Reopen showed the current Stitch with nothing to fix.
+- Photos retry, video import and broadcast pickup were checked with their regression suites, not by hand: `PhotoImportWorkflowTests` (11), `MediaImportTests` (11), `BroadcastImportTests` (2) and `CaptureModelRegressionTests` (6). The seed holds a single seam, so bar-only batches, mixed batches, gaps and injected write failures are covered only by `RepairQueueModelTests`, `StitchRepairCoordinationTests` and the Rust repository tests.
 
 ## Commits
 
@@ -54,3 +67,12 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 | `feat(photos): route imports through the Rust planner` | Connect the typed bridge, durable source storage, and Library retry. |
 | `docs(stitch): draft the Rust repair cutover` | Record the chosen follow-up approach and its draft compatibility contract. |
 | `docs(stitch): plan the Rust repair milestone` | Record the same-build storage contract and plan the open-and-repair cutover. |
+| `4153534` | Model the saved Stitch and apply join and bar repairs in `stitch-core`. |
+| `04f7cae` | Read and atomically save app-owned manifests in `stitch-store`. |
+| `47fab47` | Gate the store's fault hook behind a feature and report a delete during a save as not found. |
+| `ab2deb3` | Open and repair saved Stitches through BoltFFI and map them in Swift. |
+| `e597a80` | Test a completed save whose Swift caller has already left. |
+| `8230694` | Gate Rust open and repair against Swift delete and publication across windows. |
+| `cdf67f9` | Open Review and the repair queue through Rust and save one batch at Done. |
+| `3b56f44` | Close a stale queue, match bars by frame, open once, and keep Review's preview. |
+| `docs(stitch): record the Rust repair cutover` | Record verification, discoveries and known fixture issues for the repair milestone. |

@@ -112,7 +112,7 @@ The main components and their responsibilities:
 | Piece | Role |
 |---|---|
 | **`StitchKit`** (local Swift package) | Pure, testable core — vertical profiling, offset matching, chrome-band detection, frame picking, order recovery, and compositing. Core Graphics + Accelerate only; no UIKit, no ReplayKit. Imported by both the app and the extension. |
-| **Rust workspace** | Plans new Photos stitches and freezes their seams. The app calls its async API through BoltFFI. |
+| **Rust workspace** | Plans new Photos stitches and freezes their seams. Opens saved Stitches and saves repairs atomically against the revision that was opened. The app calls its async API through BoltFFI. |
 | **`Seamly`** (app target, SwiftUI) | Home opens on the most recent Stitch. Library shows Stitches and retryable source image sets. Review displays stitches and guides repair. Swift assembles previews, composites exports, and plans video and broadcast stitches. |
 | **`SeamlyBroadcast`** (Broadcast Upload Extension) | `RPBroadcastSampleHandler` that receives live frames and does only the minimum real-time work: profile each frame, bank a keyframe when the view has scrolled far enough, fire the safety cue. Holds one frame at a time and computes **no** geometry (stays under the ~50 MB extension memory limit). |
 | **`stitch-cli`** (package executable) | Runs the real pipeline over an arbitrary clip or screenshot directory and writes the result where you can look at it. Exists because the failure modes here are *visual* — see [Testing](#testing). |
@@ -252,7 +252,7 @@ App Group keyframes ── CaptureModel.importFromGroup (move; recover killed br
 StitchAssembler.resolveGeometry → BatchStitcher.plan
       │   pairwise offsets → order recovery → segments → per-keyframe chrome
       ▼
-StitchSession (corrected manifest, persisted; non-destructive, but nothing edits it today)
+StitchSession (corrected manifest, persisted; non-destructive; repairs save through Rust)
       │ Compositor
       ▼
 refineSeams (full-res snap) → hard-cut strips → CGImage / paginated PDF
@@ -295,7 +295,7 @@ measurements, crops each source frame by its own chrome, and draws **hard cuts**
 
 | Layer | Choice |
 |---|---|
-| Language | Swift 6 (app, extension, and `StitchKit`; Xcode test targets use Swift 5) and Rust (Photos planning) |
+| Language | Swift 6 (app, extension, and `StitchKit`; Xcode test targets use Swift 5) and Rust (Photos planning, saved-Stitch repair) |
 | UI | SwiftUI + Observation (`@Observable`) |
 | Concurrency | Swift Concurrency (`async`/`await`, actors, `Task.detached` for pixel work) — no GCD |
 | Screen capture | ReplayKit system broadcast (`RPSystemBroadcastPickerView` + Broadcast Upload Extension) |
