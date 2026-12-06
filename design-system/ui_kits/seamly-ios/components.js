@@ -167,13 +167,14 @@ var SeamlyKit = (() => {
   }
 
   // src/actions/IconButton.jsx
-  function IconButton({ symbol, label, count, tone = "ink", onClick, style, ...rest }) {
+  function IconButton({ symbol, label, count, tone = "ink", disabled = false, onClick, style, ...rest }) {
     const color = tone === "ink" ? "var(--ink-muted)" : `var(--mark-${tone})`;
     return /* @__PURE__ */ react_shim_default.createElement(
       "button",
       {
         type: "button",
         onClick,
+        disabled,
         "aria-label": label,
         title: label,
         style: {
@@ -187,7 +188,8 @@ var SeamlyKit = (() => {
           background: "transparent",
           border: "none",
           color,
-          cursor: "pointer",
+          cursor: disabled ? "default" : "pointer",
+          opacity: disabled ? "var(--disabled-opacity)" : 1,
           borderRadius: "var(--radius-sm)",
           ...style
         },

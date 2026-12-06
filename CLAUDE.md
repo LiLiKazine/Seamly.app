@@ -158,10 +158,12 @@ Two rules keep the two writers from colliding:
 **The manifest is a shared contract.** `stitch-store`'s `manifest.rs` mirrors `StitchSession`'s
 Codable and rejects unknown keys, because a save rewrites the whole file and would otherwise drop
 a field it does not know. Change `StitchSession`'s Codable and `manifest.rs` in the same change,
-and regenerate the golden `Seamly/Rust/crates/stitch-store/tests/fixtures/swift-manifest.json`
-from Swift's real publisher:
-`SEAMLY_REGENERATE_MANIFEST_GOLDEN=1 swift test --package-path Seamly/StitchKit --filter SharedManifestContractTests`,
-then run the cargo tests. Never hand-edit the golden.
+extend `SharedManifestContractTests.fixedSession()` so it sets any new field (one left at its
+default never reaches the golden), and regenerate the golden
+`Seamly/Rust/crates/stitch-store/tests/fixtures/swift-manifest.json` from Swift's real publisher:
+`SEAMLY_REGENERATE_MANIFEST_GOLDEN=1 swift test --package-path Seamly/StitchKit --filter SharedManifestContractTests`.
+That run writes the golden and **fails on purpose**, so the variable can never be left on as a
+silent bypass; rerun without it, then run the cargo tests. Never hand-edit the golden.
 
 ### Stitching approach
 

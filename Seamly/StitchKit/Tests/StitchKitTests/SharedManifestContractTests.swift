@@ -5,8 +5,10 @@ import Foundation
 /// Rust's `stitch-store` reads and rewrites the manifests Swift publishes. Its round-trip test
 /// opens a golden manifest, and that golden must be real output of Swift's current publisher —
 /// so this test asserts `SessionStore.writeManifest` still produces exactly those bytes for a
-/// fixed session. If the format changes on purpose, regenerate the golden by running this suite
-/// with `SEAMLY_REGENERATE_MANIFEST_GOLDEN=1`, update `stitch-store`'s `manifest.rs` to match (it
+/// fixed session. If the format changes on purpose, first extend `fixedSession()` so it sets any
+/// new field (a field it leaves at its default never reaches the golden), then regenerate the
+/// golden by running this suite with `SEAMLY_REGENERATE_MANIFEST_GOLDEN=1` — that run writes the
+/// file and fails on purpose — rerun it without the variable, update `stitch-store`'s `manifest.rs` to match (it
 /// rejects unknown keys, so the new golden will not open until it does), and rerun
 /// `cargo test --manifest-path Seamly/Rust/Cargo.toml --workspace`. If it changes by accident,
 /// the two sides have drifted.
@@ -93,8 +95,11 @@ import Foundation
         try store.writeManifest(session)
         let written = try Data(contentsOf: store.manifestURL(in: store.folder(for: session.id)))
         if ProcessInfo.processInfo.environment["SEAMLY_REGENERATE_MANIFEST_GOLDEN"] == "1" {
-            // An intentional format change: the publisher's bytes become the new golden.
+            // An intentional format change: the publisher's bytes become the new golden. The run
+            // still fails, so a variable left exported cannot quietly turn this guard off.
             try written.write(to: Self.goldenURL, options: .atomic)
+            Issue.record("Regenerated \(Self.goldenURL.lastPathComponent). Unset SEAMLY_REGENERATE_MANIFEST_GOLDEN and rerun to check it.")
+            return
         }
         let golden = try Data(contentsOf: Self.goldenURL)
 
