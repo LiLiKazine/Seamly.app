@@ -18,12 +18,25 @@ enum MediaImporter {
     ///
     /// `source` is recorded in the diagnostic trace: a capture's origin is otherwise
     /// indistinguishable after import, and photo picks and video decodes fail differently.
-    nonisolated static func write(images: [CGImage], into store: SessionStore, strategy: BatchStitcher.OrderStrategy, source: Source, diag: Diagnostics) throws -> UUID {
+    ///
+    /// The whole publication — from before the folder exists through the final frozen manifest —
+    /// holds the store's `StitchStoreCoordinator` gate for `id`, marked as publishing. The first
+    /// manifest written here is unresolved; another window's scan may list it, but a Rust repair
+    /// queues behind this and only ever sees the frozen one. `@concurrent` because the pixel work
+    /// inside must stay off whichever actor called this.
+    @concurrent
+    nonisolated static func write(images: [CGImage], into store: SessionStore, id: UUID = UUID(), strategy: BatchStitcher.OrderStrategy, source: Source, diag: Diagnostics) async throws -> UUID {
         guard images.count >= 2 else {
             diag.log("import[\(source.rawValue)]: rejected, \(images.count) image(s) — need at least two")
             throw ImportError.notEnoughContent
         }
-        let id = UUID()
+        try await StitchStoreCoordinator.shared(for: store).withExclusiveAccess(to: id, publishing: true) {
+            try publish(images: images, into: store, id: id, strategy: strategy, source: source, diag: diag)
+        }
+        return id
+    }
+
+    nonisolated private static func publish(images: [CGImage], into store: SessionStore, id: UUID, strategy: BatchStitcher.OrderStrategy, source: Source, diag: Diagnostics) throws {
         let folder = try store.createFolder(for: id)
 
         let first = images[0]
@@ -48,6 +61,5 @@ enum MediaImporter {
         let frozen = try StitchAssembler.freezeGeometry(resolved, in: folder)
         try store.writeManifest(frozen)
         diag.log("import[\(source.rawValue)]: \(id.uuidString.prefix(8)) wrote \(images.count) kf, resolved \(frozen.seams.count) seams, \(frozen.segmentBreaks.count) breaks, orderAssumed=\(frozen.orderAssumed)")
-        return id
     }
 }

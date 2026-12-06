@@ -49,7 +49,12 @@ private actor PhotoImportCoordinator {
             try Task.checkCancellation()
             let session = try makeSession(for: source, plan: plan)
             failure = .saving
-            try publish(session, for: source, in: sourceStore)
+            // The gate orders this publication against a Rust repair or a delete of the same
+            // Stitch from any window; see `StitchStoreCoordinator`.
+            try await StitchStoreCoordinator.shared(for: sourceStore.sessions)
+                .withExclusiveAccess(to: session.id, publishing: true) {
+                    try publish(session, for: source, in: sourceStore)
+                }
         } catch {
             if error is CancellationError { throw error }
             try Task.checkCancellation()

@@ -90,6 +90,11 @@ final class CaptureModel {
     private let groupStore: SessionStore?
     private let groupContainer: URL?
     private let diag: Diagnostics
+    /// Rust's saved-Stitch use cases. Every call goes through `coordinator`'s gate.
+    private let stitchService: any StitchServicing
+    /// Shared with every other `CaptureModel` (window) on this app store; see
+    /// `StitchStoreCoordinator`.
+    private let coordinator: StitchStoreCoordinator
     /// Guards `refresh()` against overlapping scans — see `refresh()`.
     private var isRefreshing = false
     private var refreshQueued = false
@@ -100,7 +105,8 @@ final class CaptureModel {
         photoPlanner: any PhotoPlanning = RustPhotoPlanner(),
         stagePhotoSource: @escaping @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource = { store, images in
             try await Task.detached { try store.stagePhotos(images) }.value
-        }
+        },
+        stitchService: (any StitchServicing)? = nil
     ) {
         let diagnostics = Diagnostics(containerURL: groupContainer, category: .app)
         let sourceStore = PhotoSourceStore(containerURL: appContainer, diagnostics: diagnostics)
@@ -111,6 +117,8 @@ final class CaptureModel {
         self.groupStore = groupContainer.map { SessionStore(containerURL: $0) }
         self.groupContainer = groupContainer
         self.diag = diagnostics
+        self.stitchService = stitchService ?? RustStitchService(appContainer: appContainer)
+        self.coordinator = StitchStoreCoordinator.shared(forAppContainer: appContainer)
     }
 
     /// App-owned storage under Application Support.
@@ -281,18 +289,18 @@ final class CaptureModel {
             diag.log("importVideo: decode FAILED: \(error) (\(error.localizedDescription))")
         case .success(let images):
             await runImport { store, diag in
-                try MediaImporter.write(images: images, into: store, strategy: .inputOrder, source: .video, diag: diag)
+                try await MediaImporter.write(images: images, into: store, strategy: .inputOrder, source: .video, diag: diag)
             }
         }
     }
 
     /// Run video import off-main, then reload and assemble the new capture, or
     /// record a user-visible error. `.notEnoughContent` maps to the friendly empty nudge.
-    private func runImport(_ body: @escaping @Sendable (SessionStore, Diagnostics) throws -> UUID) async {
+    private func runImport(_ body: @escaping @Sendable (SessionStore, Diagnostics) async throws -> UUID) async {
         let store = appStore
         let diag = self.diag
         let result: Result<UUID, Error> = await Task.detached {
-            do { return .success(try body(store, diag)) }
+            do { return .success(try await body(store, diag)) }
             catch { return .failure(error) }
         }.value
         switch result {
@@ -329,6 +337,7 @@ final class CaptureModel {
         }
         let appStore = self.appStore
         let diag = self.diag
+        let coordinator = self.coordinator
         return await Task.detached {
             let fm = FileManager.default
             var outcome = GroupImportOutcome()
@@ -358,50 +367,55 @@ final class CaptureModel {
                     continue
                 }
 
-                do {
-                    if session.hasStitchableContent {
-                        let dest = appStore.folder(for: session.id)
-                        if fm.fileExists(atPath: dest.path) {
-                            try fm.removeItem(at: source)   // already imported; drop the duplicate
-                            diag.log("import: \(shortID) duplicate dropped (already in app storage)")
-                        } else {
-                            try fm.moveItem(at: source, to: dest)
-                            outcome.newArrivals.insert(session.id)
-                            diag.log("import: \(shortID) IMPORTED into app storage")
-                            // Resolve scroll order + geometry once, now, so the manifest the app
-                            // composites (and the user edits) is correct. The extension's live
-                            // seams/bands are unreliable; re-derive them from the keyframes.
-                            //
-                            // Its *order*, however, is trustworthy: `ScrollCaptureDriver` numbers
-                            // keyframes monotonically as it banks them, so a broadcast's stored
-                            // order is capture order — the same temporal ordering that justifies
-                            // `.inputOrder` for video. So recovery gets first refusal, and only
-                            // when it leaves segment breaks do we fall back to capture order and
-                            // badge `orderAssumed`. Fallback preserves those genuine breaks; seam
-                            // confidence alone never changes the ordering policy.
-                            do {
-                                let resolved = try StitchAssembler.resolveGeometry(session, in: dest, strategy: .recoverOrInputOrder)
-                                // Freeze beside resolution, once. See StitchAssembler.freezeGeometry:
-                                // the draw path must never re-derive geometry, or a repaired join
-                                // is silently un-repaired on the next launch.
-                                let frozen = try StitchAssembler.freezeGeometry(resolved, in: dest)
-                                try appStore.writeManifest(frozen)
-                                diag.log("import: \(shortID) geometry resolved + frozen (\(frozen.keyframes.count) kf, \(frozen.seams.count) seams, \(frozen.segmentBreaks.count) breaks, orderAssumed=\(frozen.orderAssumed))")
-                            } catch {
-                                // Non-fatal: keep the extension's manifest so the capture still
-                                // imports (it may stitch imperfectly) rather than being lost.
-                                diag.log("import: \(shortID) geometry resolve/freeze FAILED, keeping extension manifest: \(error.localizedDescription)")
+                // Held from before the move until the frozen manifest is written: the moved folder
+                // is visible to any window's scan at once, but a Rust repair must not open it until
+                // its geometry is final. See `StitchStoreCoordinator`.
+                await coordinator.withExclusiveAccess(to: session.id, publishing: true) {
+                    do {
+                        if session.hasStitchableContent {
+                            let dest = appStore.folder(for: session.id)
+                            if fm.fileExists(atPath: dest.path) {
+                                try fm.removeItem(at: source)   // already imported; drop the duplicate
+                                diag.log("import: \(shortID) duplicate dropped (already in app storage)")
+                            } else {
+                                try fm.moveItem(at: source, to: dest)
+                                outcome.newArrivals.insert(session.id)
+                                diag.log("import: \(shortID) IMPORTED into app storage")
+                                // Resolve scroll order + geometry once, now, so the manifest the app
+                                // composites (and the user edits) is correct. The extension's live
+                                // seams/bands are unreliable; re-derive them from the keyframes.
+                                //
+                                // Its *order*, however, is trustworthy: `ScrollCaptureDriver` numbers
+                                // keyframes monotonically as it banks them, so a broadcast's stored
+                                // order is capture order — the same temporal ordering that justifies
+                                // `.inputOrder` for video. So recovery gets first refusal, and only
+                                // when it leaves segment breaks do we fall back to capture order and
+                                // badge `orderAssumed`. Fallback preserves those genuine breaks; seam
+                                // confidence alone never changes the ordering policy.
+                                do {
+                                    let resolved = try StitchAssembler.resolveGeometry(session, in: dest, strategy: .recoverOrInputOrder)
+                                    // Freeze beside resolution, once. See StitchAssembler.freezeGeometry:
+                                    // the draw path must never re-derive geometry, or a repaired join
+                                    // is silently un-repaired on the next launch.
+                                    let frozen = try StitchAssembler.freezeGeometry(resolved, in: dest)
+                                    try appStore.writeManifest(frozen)
+                                    diag.log("import: \(shortID) geometry resolved + frozen (\(frozen.keyframes.count) kf, \(frozen.seams.count) seams, \(frozen.segmentBreaks.count) breaks, orderAssumed=\(frozen.orderAssumed))")
+                                } catch {
+                                    // Non-fatal: keep the extension's manifest so the capture still
+                                    // imports (it may stitch imperfectly) rather than being lost.
+                                    diag.log("import: \(shortID) geometry resolve/freeze FAILED, keeping extension manifest: \(error.localizedDescription)")
+                                }
                             }
+                        } else {
+                            outcome.sawEmpty = true
+                            try fm.removeItem(at: source)   // nothing to stitch; discard
+                            diag.log("import: \(shortID) discarded (no stitchable content)")
                         }
-                    } else {
-                        outcome.sawEmpty = true
-                        try fm.removeItem(at: source)   // nothing to stitch; discard
-                        diag.log("import: \(shortID) discarded (no stitchable content)")
+                    } catch {
+                        // Skip this one session but keep importing the rest; a stuck session that
+                        // silently disappears is exactly the failure we're guarding against.
+                        diag.log("import: \(shortID) FAILED to import: \(error.localizedDescription)")
                     }
-                } catch {
-                    // Skip this one session but keep importing the rest; a stuck session that
-                    // silently disappears is exactly the failure we're guarding against.
-                    diag.log("import: \(shortID) FAILED to import: \(error.localizedDescription)")
                 }
             }
             return outcome
@@ -474,6 +488,13 @@ final class CaptureModel {
         }.value
 
         guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
+        // A newer session replaced this one while it rendered (a repair, or a reopen that found
+        // another window's save). Its own assembly will set the phase; this proxy is of a version
+        // the capture no longer holds, and must not overwrite that.
+        guard captures[index].session == session else {
+            diag.log("assemble: \(id.uuidString.prefix(8)) result dropped — the session changed while it rendered")
+            return
+        }
         switch result {
         case .success(let proxy):
             captures[index].proxy = proxy
@@ -575,15 +596,107 @@ final class CaptureModel {
         return try result.get()
     }
 
-    func delete(_ id: UUID) {
-        do {
-            try appStore.delete(id)
-        } catch {
-            // Still drop it from the UI, but log: an undeletable folder would otherwise
-            // reappear on the next scan as a silent ghost.
-            diag.log("delete: \(id.uuidString.prefix(8)) FAILED: \(error.localizedDescription)")
+    /// Delete a capture from disk and the list. Waits for any repair or publication of the same
+    /// Stitch in any window to end first, so a delete and a repair always have one winner: a
+    /// repair already under way completes and is then deleted, and a repair that arrives after
+    /// gets `.notFound` — Rust never recreates a deleted Stitch.
+    func delete(_ id: UUID) async {
+        await coordinator.withExclusiveAccess(to: id) {
+            do {
+                try appStore.delete(id)
+            } catch {
+                // Still drop it from the UI, but log: an undeletable folder would otherwise
+                // reappear on the next scan as a silent ghost.
+                diag.log("delete: \(id.uuidString.prefix(8)) FAILED: \(error.localizedDescription)")
+            }
+            captures.removeAll { $0.id == id }
         }
-        captures.removeAll { $0.id == id }
+    }
+
+    /// Whether a repair may be opened on `id` now: false while Swift is still publishing it (in
+    /// any window), from before its first manifest write until its frozen one. A point-in-time
+    /// answer for the UI — `openStitch` waits for publication to finish regardless.
+    func isRepairable(_ id: UUID) -> Bool {
+        !coordinator.isPublishing(id)
+    }
+
+    /// Load the Stitch fresh through Rust, for Review or a repair queue to act on.
+    ///
+    /// Runs inside the app-store gate, so it never sees a manifest Swift is still publishing or
+    /// one a save is replacing. When the saved session differs from the cached capture (another
+    /// window repaired it), the capture is replaced and its preview re-assembled silently. A
+    /// Stitch that is gone is dropped from `captures` and rethrown as `.notFound`.
+    ///
+    /// **Ordering.** Results are adopted into `captures` while the gate is still held, so opens and
+    /// repairs of one Stitch adopt in exactly the order they read or wrote the manifest; no result
+    /// can be older than one already adopted. Previews render after the gate is released and can
+    /// finish out of order; `assemble` drops a proxy whose session is no longer the capture's.
+    func openStitch(_ id: UUID) async throws -> OpenedStitch {
+        let service = stitchService
+        let (opened, changed): (OpenedStitch, Bool)
+        do {
+            (opened, changed) = try await coordinator.withExclusiveAccess(to: id) {
+                let opened = try await service.openStitch(id: id)
+                return (opened, adopt(opened.session))
+            }
+        } catch {
+            handleStitchServiceFailure(error, id: id, operation: "openStitch")
+            throw error
+        }
+        if changed { await assemble(id) }
+        return opened
+    }
+
+    /// Save one batch of repair answers through Rust, against the revision they were made on.
+    ///
+    /// On success the capture holds the saved session and its preview is re-assembled silently.
+    /// The save stands even if that preview fails: the capture then keeps the saved session with a
+    /// `.failed` phase, and this still returns the saved snapshot. On failure `captures` is left
+    /// unchanged — except `.notFound`, which drops the capture — and the typed error
+    /// (`StitchServiceError` or `CancellationError`) is rethrown for the caller to present via
+    /// `CaptureCondition.message(for:)`.
+    ///
+    /// The gate is held across the whole Rust call, even if this task is cancelled: the service
+    /// returns only once the Rust request has ended, so a delete queued behind it can never run
+    /// while a save might still land. See `openStitch` for how results are ordered.
+    func applyRepair(_ id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
+        let service = stitchService
+        let (saved, changed): (OpenedStitch, Bool)
+        do {
+            (saved, changed) = try await coordinator.withExclusiveAccess(to: id) {
+                let saved = try await service.applyRepair(id: id, revision: revision, batch: batch)
+                return (saved, adopt(saved.session))
+            }
+        } catch {
+            handleStitchServiceFailure(error, id: id, operation: "applyRepair")
+            throw error
+        }
+        if changed { await assemble(id) }
+        return saved
+    }
+
+    /// Replace the cached capture with `session` when they differ, keeping the old proxy on screen
+    /// until the new one is ready. A Stitch this window has not listed yet is picked up by a
+    /// reload. Returns whether the capture now needs (silent) re-assembly.
+    private func adopt(_ session: StitchSession) -> Bool {
+        guard let index = captures.firstIndex(where: { $0.id == session.id }) else {
+            reload()
+            return captures.contains { $0.id == session.id }
+        }
+        guard captures[index].session != session else { return false }
+        captures[index] = Capture(session: session, folder: captures[index].folder,
+                                  phase: .processing, proxy: captures[index].proxy)
+        return true
+    }
+
+    /// Log a Rust failure raw, and drop a capture whose Stitch is gone. Cancellation is the
+    /// caller leaving, not a failure, so it is not logged.
+    private func handleStitchServiceFailure(_ error: any Error, id: UUID, operation: String) {
+        if error is CancellationError { return }
+        diag.log("\(operation): \(id.uuidString.prefix(8)) FAILED: \(error)")
+        if case StitchServiceError.notFound = error {
+            captures.removeAll { $0.id == id }
+        }
     }
 
     /// Persist an edited manifest and re-assemble the proxy.
@@ -599,22 +712,28 @@ final class CaptureModel {
     /// `EditView` was removed with the harness UI, which left this method with no caller at all for
     /// a while; guided repair (Spec 2,
     /// `docs/superpowers/specs/2026-08-17-guided-repair-design.md`) is what reconnected to it.
+    ///
+    /// The write runs inside the app-store gate, so it cannot interleave with a Rust save, a
+    /// delete or a publication of the same Stitch. (Removed once the repair queue saves through
+    /// `applyRepair`.)
     func update(_ session: StitchSession) async throws {
-        guard let index = captures.firstIndex(where: { $0.id == session.id }) else {
-            throw CaptureError.notFound
+        try await coordinator.withExclusiveAccess(to: session.id) {
+            guard let index = captures.firstIndex(where: { $0.id == session.id }) else {
+                throw CaptureError.notFound
+            }
+            let folder = captures[index].folder
+            do {
+                let store = SessionStore(containerURL: folder.deletingLastPathComponent().deletingLastPathComponent())
+                try store.writeManifest(session)
+            } catch {
+                // Log the raw error and rethrow rather than continuing on: an edit that didn't
+                // survive to disk must not be reported as saved, and the in-memory capture below
+                // must not silently drift out of sync with what's actually on disk.
+                diag.log("update: \(session.id.uuidString.prefix(8)) manifest persist FAILED: \(error) (\(error.localizedDescription))")
+                throw error
+            }
+            captures[index] = Capture(session: session, folder: folder, phase: .processing, proxy: captures[index].proxy)
         }
-        let folder = captures[index].folder
-        do {
-            let store = SessionStore(containerURL: folder.deletingLastPathComponent().deletingLastPathComponent())
-            try store.writeManifest(session)
-        } catch {
-            // Log the raw error and rethrow rather than continuing on: an edit that didn't
-            // survive to disk must not be reported as saved, and the in-memory capture below
-            // must not silently drift out of sync with what's actually on disk.
-            diag.log("update: \(session.id.uuidString.prefix(8)) manifest persist FAILED: \(error) (\(error.localizedDescription))")
-            throw error
-        }
-        captures[index] = Capture(session: session, folder: folder, phase: .processing, proxy: captures[index].proxy)
         await assemble(session.id)
     }
 }

@@ -142,13 +142,13 @@ struct FrozenGeometryTests {
 
     /// The call site: an import must leave a frozen manifest on disk, or every capture silently
     /// composites from coarse offsets. Compared against the same reference image as above.
-    @Test func importingThroughMediaImporterLeavesAFrozenManifest() throws {
+    @Test func importingThroughMediaImporterLeavesAFrozenManifest() async throws {
         let container = try temporaryFolder()
         let store = SessionStore(containerURL: container)
         let diag = Diagnostics(containerURL: nil, category: .app)
         let images = try realScreenshots()
 
-        let id = try MediaImporter.write(
+        let id = try await MediaImporter.write(
             images: images, into: store, strategy: .recoverOrInputOrder, source: .photos, diag: diag
         )
         let stored = try store.readManifest(for: id)

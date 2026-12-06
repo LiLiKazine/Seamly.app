@@ -184,8 +184,29 @@ nonisolated extension CaptureCondition {
             photoSourceMessage(for: .planning)
         case is KeyframeChromeValidationError:
             "What was saved about this capture doesn't add up, so it can't be rebuilt."
+        case let error as StitchServiceError:
+            stitchServiceMessage(for: error)
         default:
             unrecognizedMessage(for: error)
+        }
+    }
+
+    /// Rust's saved-Stitch failures. `detail` is diagnostic text for `Diagnostics` and is never
+    /// shown.
+    private static func stitchServiceMessage(for error: StitchServiceError) -> String {
+        switch error {
+        case .notFound:
+            "This Stitch is no longer available."
+        case .staleRevision:
+            "This Stitch changed in another window. Reopen it to review the latest version."
+        case .readFailed, .unreadable:
+            "What was saved about this Stitch couldn't be read."
+        case .invalidRepair:
+            "These answers no longer fit this Stitch, so nothing was saved."
+        case .writeFailed:
+            "Your changes couldn't be saved. Try again."
+        case .unexpected:
+            "Something went wrong with this Stitch. Reopen it and try again."
         }
     }
 

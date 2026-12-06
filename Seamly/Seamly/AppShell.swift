@@ -58,6 +58,9 @@ struct AppShell: View {
         .task {
             if !hasSeenOnboarding { showFirstRun = true; hasSeenOnboarding = true }
             AppGroup.startBroadcastFinishObserver()
+            #if DEBUG
+            await DebugSeed.seeding?.value
+            #endif
             await model.refresh()
         }
         .onChange(of: scenePhase) { _, phase in

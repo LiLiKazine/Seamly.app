@@ -80,14 +80,14 @@ struct MediaImportTests {
         #expect(resolved.keyframes.map(\.index) == [0, 1])   // kept pick order in the fallback
     }
 
-    @Test func mediaImporterWritesResolvableSession() throws {
+    @Test func mediaImporterWritesResolvableSession() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let store = SessionStore(containerURL: root)
         let imgs = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
 
-        let id = try MediaImporter.write(images: imgs, into: store, strategy: .inputOrder, source: .video, diag: Self.silentDiagnostics)
+        let id = try await MediaImporter.write(images: imgs, into: store, strategy: .inputOrder, source: .video, diag: Self.silentDiagnostics)
         let session = try store.readManifest(for: id)
         #expect(session.keyframes.count == 3)
         #expect(session.status == .complete)
@@ -101,14 +101,14 @@ struct MediaImportTests {
         }
     }
 
-    @Test func mediaImporterRejectsSingleImage() throws {
+    @Test func mediaImporterRejectsSingleImage() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let store = SessionStore(containerURL: root)
         let one = Self.slices(count: 1, width: 120, sliceH: 360, dy: 140)
-        #expect(throws: MediaImporter.ImportError.self) {
-            try MediaImporter.write(images: one, into: store, strategy: .recoverOrInputOrder, source: .photos, diag: Self.silentDiagnostics)
+        await #expect(throws: MediaImporter.ImportError.self) {
+            try await MediaImporter.write(images: one, into: store, strategy: .recoverOrInputOrder, source: .photos, diag: Self.silentDiagnostics)
         }
     }
 

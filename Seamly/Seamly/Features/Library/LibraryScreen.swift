@@ -74,7 +74,7 @@ struct LibraryScreen: View {
                         CaptureListRow(
                             capture: capture,
                             onOpen: { onOpen(capture.id) },
-                            onDelete: { model.delete(capture.id) }
+                            onDelete: { Task { await model.delete(capture.id) } }
                         )
                         .listRowInsets(EdgeInsets(top: 0, leading: layout.gutter, bottom: 0, trailing: layout.gutter))
                         .listRowSeparator(.hidden)
@@ -118,7 +118,7 @@ struct LibraryScreen: View {
                             CaptureGridCard(
                                 capture: capture,
                                 onOpen: { onOpen(capture.id) },
-                                onDelete: { model.delete(capture.id) }
+                                onDelete: { Task { await model.delete(capture.id) } }
                             )
                         }
                     }

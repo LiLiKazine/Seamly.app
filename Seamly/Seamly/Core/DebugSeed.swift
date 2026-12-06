@@ -46,17 +46,30 @@ enum DebugSeed {
     /// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` default holding for a debug-only file. Called
     /// from `SeamlyApp.init()`, which the same default (or this annotation, if that ever changes)
     /// makes MainActor too.
+    ///
+    /// The seed is an initial publication like any import, so it runs inside the app store's
+    /// `StitchStoreCoordinator` gate, marked as publishing. The gate is async and `SeamlyApp.init()`
+    /// is not, so this starts the work and leaves it in `seeding`; `AppShell` awaits that before its
+    /// first scan, so the seed is still on disk before anything lists captures.
     @MainActor
     static func seedIfRequested() {
         guard ProcessInfo.processInfo.arguments.contains(launchArgument) else { return }
-        do {
-            try seed()
-        } catch {
-            // A failed seed must be loud: the UI test that depends on it would otherwise fail
-            // somewhere far away, looking like a bug in the repair screen.
-            print("Seamly: DebugSeed FAILED: \(error)")
+        let container = CaptureModel.appContainerURL()
+        seeding = Task {
+            do {
+                try await StitchStoreCoordinator.shared(forAppContainer: container)
+                    .withExclusiveAccess(to: id, publishing: true) { try seed(in: container) }
+            } catch {
+                // A failed seed must be loud: the UI test that depends on it would otherwise fail
+                // somewhere far away, looking like a bug in the repair screen.
+                print("Seamly: DebugSeed FAILED: \(error)")
+            }
         }
     }
+
+    /// The seed started by `seedIfRequested()`, if one was asked for.
+    @MainActor
+    private(set) static var seeding: Task<Void, Never>?
 
     /// Same shape as `seedIfRequested()`, and run first from `SeamlyApp.init()` so a launch that
     /// passes both arguments resets before it seeds rather than the other way around.
@@ -83,8 +96,8 @@ enum DebugSeed {
     }
 
     @MainActor
-    private static func seed() throws {
-        let store = SessionStore(containerURL: CaptureModel.appContainerURL())
+    private static func seed(in container: URL) throws {
+        let store = SessionStore(containerURL: container)
         try? store.delete(id)   // best-effort: nothing to remove on a clean install
         let folder = try store.createFolder(for: id)
 
