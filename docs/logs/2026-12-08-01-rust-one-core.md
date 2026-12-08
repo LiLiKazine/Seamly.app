@@ -109,6 +109,15 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   `tests/fixtures/manifest.json`. `DebugSeed` stages its crops and saves them through
   `debug_publish_stitch`, the same writer as every Stitch, and resets the store through Rust.
 
+### Phase 3 — one renderer
+
+- Task 10: `stitch-core::render` draws a saved Stitch as saved. `layout` is `Compositor`'s rule at
+  `refinementDelta: 0` — hard cuts at the stored `dy`, resolved (and plausibility-checked) bars,
+  the global trim applied last and ignored when it would leave nothing. `render_rows` writes any
+  band of BGRA rows; `render_preview` box-averages down to `PREVIEW_MAX_HEIGHT` (4096) in
+  512-row bands, so the full image never exists at once. A missing seam is `MissingSeam`, not
+  Compositor's median fallback: a saved Stitch is one validated chain.
+
 ## What Was Discovered
 
 - **The one parity difference is a Rust win.** On `DSNN4777.MP4`, `BatchStitcher` joined keyframes
