@@ -7,7 +7,9 @@ publish = false
 [dependencies]
 stitch-core = { path = "../stitch-core" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: the default parser can read a double one ULP off, and a repair rewrites
+# the whole manifest, so every untouched measurement would drift on the first save.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 
 [features]

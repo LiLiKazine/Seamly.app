@@ -66,10 +66,15 @@ impl Container {
 
     /// A container holding the Swift golden as the Stitch's manifest, plus keyframe files.
     fn with_swift_manifest() -> Self {
+        Self::with_manifest(SWIFT_MANIFEST)
+    }
+
+    /// A container holding `manifest` as the Stitch's manifest, plus keyframe files.
+    fn with_manifest(manifest: &[u8]) -> Self {
         let container = Self::new();
         let folder = container.folder();
         fs::create_dir_all(&folder).unwrap();
-        fs::write(folder.join("manifest.json"), SWIFT_MANIFEST).unwrap();
+        fs::write(folder.join("manifest.json"), manifest).unwrap();
         for i in 0..FRAMES.len() {
             fs::write(folder.join(format!("kf-{i:04}.bgra")), [i as u8; 16]).unwrap();
         }
@@ -283,6 +288,42 @@ fn a_confirm_only_repair_rewrites_nothing_but_the_confirmed_flag() {
     expected["seams"][1]["isLowConfidence"] = false.into();
     let written: serde_json::Value = serde_json::from_slice(&container.manifest()).unwrap();
     assert_eq!(numbers_as_f64(written), numbers_as_f64(expected));
+}
+
+/// Real measurements are not short decimals. These four came off simulator imports of the
+/// `Screenshots3` fixtures, and serde_json's default float parser read each of them one ULP off,
+/// so the first repair save rewrote confidences nobody touched. Swift writes the shortest text
+/// that round-trips, so an exact read re-encodes to the same text.
+#[test]
+fn a_repair_save_keeps_untouched_measurements_bit_for_bit() {
+    let measured = [
+        ("\"confidence\":0.97,", "\"confidence\":0.9827371808938629,"),
+        ("\"confidence\":0.31,", "\"confidence\":0.9659930586654725,"),
+        (
+            "\"bottomConfidence\":0.8,",
+            "\"bottomConfidence\":0.9965986394557823,",
+        ),
+        (
+            "\"topConfidence\":0.95}",
+            "\"topConfidence\":0.9299999999999999}",
+        ),
+    ];
+    let mut manifest = String::from_utf8(SWIFT_MANIFEST.to_vec()).unwrap();
+    for (golden, real) in measured {
+        assert_eq!(manifest.matches(golden).count(), 1, "golden holds {golden}");
+        manifest = manifest.replace(golden, real);
+    }
+    let container = Container::with_manifest(manifest.as_bytes());
+    let repository = container.repository();
+    let opened = repository.open_stitch(stitch_id()).unwrap();
+    repository
+        .apply_repair(stitch_id(), &opened.revision, &confirm_batch(1), || false)
+        .unwrap();
+
+    let written = String::from_utf8(container.manifest()).unwrap();
+    for (_, real) in measured {
+        assert!(written.contains(real), "{real} was rewritten:\n{written}");
+    }
 }
 
 /// Swift writes whole doubles as `3` and Rust as `3.0`; they are the same value to both decoders.
