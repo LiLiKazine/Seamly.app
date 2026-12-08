@@ -10,6 +10,5 @@ Drawn ON the sheet, deliberately quiet: principle 1 says a good capture must loo
 
 | Prop | Type | Notes |
 |---|---|---|
-| `kind` | `"confident"|"flagged"|"gap"` |  |
+| `kind` | `"confident"|"flagged"` |  |
 | `atPct` | `number` | position down the sheet |
-| `lostPx` | `number` | required for gap — always label what was lost |

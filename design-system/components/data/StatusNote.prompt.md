@@ -10,7 +10,7 @@ State is never colour alone — every note carries its word.
 
 | Prop | Type | Notes |
 |---|---|---|
-| `kind` | `"ready"|"processing"|"flagged"|"gap"|"incomplete"|"bars"|"failed"` |  |
+| `kind` | `"ready"|"processing"|"flagged"|"incomplete"|"bars"|"failed"|"sourceReady"|"sourceFailed"` |  |
 | `count` | `number` |  |
 | `label` | `string` | overrides the default word |
 | `size` | `"small"|"medium"` |  |

@@ -75,6 +75,7 @@ var SeamlyApp_f9e883 = (() => {
     "square.and.arrow.up": "M10 13V3.5M6.5 7 10 3.5 13.5 7@M4.5 11v4.5a1.5 1.5 0 0 0 1.5 1.5h8a1.5 1.5 0 0 0 1.5-1.5V11",
     "doc.on.doc": "M7 7h10v10H7z@M13 7V4.5A1.5 1.5 0 0 0 11.5 3h-7A1.5 1.5 0 0 0 3 4.5v7A1.5 1.5 0 0 0 4.5 13H7",
     "doc.richtext": "M5 3h6l4 4v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z@M11 3v4h4@M6.5 11h7M6.5 14h4",
+    "photo.stack": "M2.5 7h13v10.5h-13z@M2.5 15 6.5 11.5l3 2.5 2-1.5 4 3@M4.5 4.5h12.5V14@M6.5 2.5h12.5V12",
     "photo": "M2.5 4h15v12h-15z@M2.5 13.5 7.5 9l4 3.5 2.5-2 3.5 3@M7 8.2a1.3 1.3 0 1 0 0-2.6 1.3 1.3 0 0 0 0 2.6z",
     "checkmark": "M4.5 10.5 8 14l7.5-7.5",
     "checkmark.seal": "M10 2.5 12 4l2.4-.2.6 2.3 1.9 1.4-1 2.2 1 2.2-1.9 1.4-.6 2.3L12 15.2 10 16.8 8 15.2l-2.4.3-.6-2.3L3.1 11.8l1-2.2-1-2.2 1.9-1.4.6-2.3L8 4z@M7.2 10 9 11.8l3.8-3.8",
@@ -377,10 +378,9 @@ var SeamlyApp_f9e883 = (() => {
   // src/marks/SeamMark.jsx
   var KIND = {
     confident: { color: "var(--seam-confident)", width: "var(--seam-width)", style: "solid" },
-    flagged: { color: "var(--seam-flag)", width: "var(--seam-width-mark)", style: "solid" },
-    gap: { color: "var(--seam-gap)", width: "var(--seam-width-mark)", style: "dashed" }
+    flagged: { color: "var(--seam-flag)", width: "var(--seam-width-mark)", style: "solid" }
   };
-  function SeamMark({ kind = "confident", atPct = 0, lostPx, style, ...rest }) {
+  function SeamMark({ kind = "confident", atPct = 0, style, ...rest }) {
     const k = KIND[kind] || KIND.confident;
     return /* @__PURE__ */ react_shim_default.createElement(
       "div",
@@ -396,18 +396,7 @@ var SeamlyApp_f9e883 = (() => {
           ...style
         },
         ...rest
-      },
-      kind === "gap" && lostPx != null && /* @__PURE__ */ react_shim_default.createElement("span", { style: {
-        position: "absolute",
-        right: 6,
-        top: 3,
-        font: "var(--type-mono)",
-        fontSize: 10,
-        color: "var(--mark-gap)",
-        background: "var(--sheet)",
-        padding: "1px 4px",
-        fontVariantNumeric: "tabular-nums"
-      } }, lostPx, " px lost")
+      }
     );
   }
 
@@ -458,7 +447,7 @@ var SeamlyApp_f9e883 = (() => {
     style,
     ...rest
   }) {
-    const color = kind === "gap" ? "var(--mark-gap)" : kind === "confident" ? "var(--ink-faint)" : "var(--mark-flag)";
+    const color = kind === "confident" ? "var(--ink-faint)" : "var(--mark-flag)";
     return /* @__PURE__ */ react_shim_default.createElement(
       "button",
       {
@@ -503,7 +492,7 @@ var SeamlyApp_f9e883 = (() => {
     ...rest
   }) {
     const h = orientation === "horizontal";
-    const tone = { flagged: "var(--mark-flag)", gap: "var(--mark-gap)", confident: "var(--rule-strong)" };
+    const tone = { flagged: "var(--mark-flag)", confident: "var(--rule-strong)" };
     const scrub = (e) => {
       if (!onScrub) return;
       const r = e.currentTarget.getBoundingClientRect();
@@ -651,10 +640,12 @@ var SeamlyApp_f9e883 = (() => {
     ready: { label: "Ready", symbol: "checkmark", tone: "ok" },
     processing: { label: "Stitching\u2026", symbol: "list.bullet", tone: null },
     flagged: { label: "flagged", symbol: "flag", tone: "flag" },
-    gap: { label: "gap", symbol: "scissors", tone: "gap" },
     incomplete: { label: "Incomplete", symbol: "exclamationmark.circle", tone: "error" },
     bars: { label: "bars uncertain", symbol: "rectangle.dashed", tone: "flag" },
-    failed: { label: "Couldn't stitch", symbol: "exclamationmark.triangle", tone: "error" }
+    failed: { label: "Couldn't stitch", symbol: "exclamationmark.triangle", tone: "error" },
+    /* A Source image set: the frames are saved, the Stitch is not (yet). */
+    sourceReady: { label: "Ready to stitch", symbol: "photo.stack", tone: null },
+    sourceFailed: { label: "Stitching failed", symbol: "exclamationmark.triangle", tone: "error" }
   };
   function StatusNote({ kind = "ready", count, label, size = "medium", style, ...rest }) {
     const k = KINDS[kind] || KINDS.ready;
@@ -723,7 +714,7 @@ var SeamlyApp_f9e883 = (() => {
       right: 0,
       top: `${m.atPct}%`,
       height: 2,
-      background: m.kind === "gap" ? "var(--mark-gap)" : "var(--mark-flag)"
+      background: "var(--mark-flag)"
     } }))), children);
   }
 
@@ -735,7 +726,6 @@ var SeamlyApp_f9e883 = (() => {
     image,
     status = "ready",
     flaggedCount = 0,
-    gapCount = 0,
     incomplete = false,
     marks = [],
     onClick,
@@ -776,7 +766,7 @@ var SeamlyApp_f9e883 = (() => {
         fontSize: 11,
         color: "var(--ink-faint)",
         fontVariantNumeric: "tabular-nums"
-      } }, px(widthPx), " \xD7 ", px(heightPx), " px"), /* @__PURE__ */ react_shim_default.createElement("span", { style: { display: "flex", gap: "var(--s-2)", flexWrap: "wrap" } }, status !== "ready" && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: status, size: "small" }), incomplete && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "incomplete", size: "small" }), flaggedCount > 0 && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "flagged", count: flaggedCount, size: "small" }), gapCount > 0 && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "gap", count: gapCount, size: "small" }))),
+      } }, px(widthPx), " \xD7 ", px(heightPx), " px"), /* @__PURE__ */ react_shim_default.createElement("span", { style: { display: "flex", gap: "var(--s-2)", flexWrap: "wrap" } }, status !== "ready" && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: status, size: "small" }), incomplete && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "incomplete", size: "small" }), flaggedCount > 0 && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "flagged", count: flaggedCount, size: "small" }))),
       /* @__PURE__ */ react_shim_default.createElement(Icon, { name: "chevron.right", size: 16, style: { color: "var(--ink-faint)" } })
     );
   }
@@ -789,7 +779,6 @@ var SeamlyApp_f9e883 = (() => {
     image,
     status = "ready",
     flaggedCount = 0,
-    gapCount = 0,
     incomplete = false,
     marks = [],
     selected = false,
@@ -835,7 +824,7 @@ var SeamlyApp_f9e883 = (() => {
         fontSize: 11,
         color: "var(--ink-faint)",
         fontVariantNumeric: "tabular-nums"
-      } }, px(heightPx), " px"), /* @__PURE__ */ react_shim_default.createElement("span", { style: { display: "flex", gap: "var(--s-2)", flexWrap: "wrap", marginTop: 2 } }, status !== "ready" && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: status, size: "small" }), incomplete && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "incomplete", size: "small" }), flaggedCount > 0 && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "flagged", count: flaggedCount, size: "small" }), gapCount > 0 && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "gap", count: gapCount, size: "small" })))
+      } }, px(heightPx), " px"), /* @__PURE__ */ react_shim_default.createElement("span", { style: { display: "flex", gap: "var(--s-2)", flexWrap: "wrap", marginTop: 2 } }, status !== "ready" && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: status, size: "small" }), incomplete && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "incomplete", size: "small" }), flaggedCount > 0 && /* @__PURE__ */ react_shim_default.createElement(StatusNote, { kind: "flagged", count: flaggedCount, size: "small" })))
     );
   }
 
@@ -867,8 +856,8 @@ var SeamlyApp_f9e883 = (() => {
       font: "var(--type-caps)",
       textTransform: "uppercase",
       letterSpacing: "var(--tracking-caps)",
-      color: kind === "gap" ? "var(--mark-gap)" : "var(--mark-flag)"
-    } }, kind === "gap" ? "Gap" : "Uncertain seam"), /* @__PURE__ */ react_shim_default.createElement("span", { style: {
+      color: "var(--mark-flag)"
+    } }, kind === "bars" ? "Bars uncertain" : "Uncertain seam"), /* @__PURE__ */ react_shim_default.createElement("span", { style: {
       font: "var(--type-mono)",
       color: "var(--ink-faint)",
       fontVariantNumeric: "tabular-nums"

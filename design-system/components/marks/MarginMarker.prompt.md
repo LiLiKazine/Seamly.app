@@ -11,6 +11,6 @@ The answer to the paper direction's weakness. Signal lives in the MARGIN, where 
 | Prop | Type | Notes |
 |---|---|---|
 | `n` | `number` | ties the mark to its row in the queue |
-| `kind` | `"flagged"|"gap"|"confident"` |  |
+| `kind` | `"flagged"|"confident"` |  |
 | `atPct` | `number` |  |
 | `selected` | `boolean` |  |

@@ -14,5 +14,4 @@ Compact-width library row. Ruled, not carded.
 | `widthPx` | `number` |  |
 | `heightPx` | `number` |  |
 | `flaggedCount` | `number` |  |
-| `gapCount` | `number` |  |
 | `incomplete` | `boolean` |  |

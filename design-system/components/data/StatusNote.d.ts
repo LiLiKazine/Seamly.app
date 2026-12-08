@@ -1,5 +1,5 @@
 export interface StatusNoteProps {
-  kind?: "ready"|"processing"|"flagged"|"gap"|"incomplete"|"bars"|"failed";
+  kind?: "ready"|"processing"|"flagged"|"incomplete"|"bars"|"failed"|"sourceReady"|"sourceFailed";
   count?: number;
   /** overrides the default word */
   label?: string;

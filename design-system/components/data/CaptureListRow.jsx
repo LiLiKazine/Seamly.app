@@ -6,7 +6,7 @@ import { px } from "./proxy.js";
 
 /* Compact-width library row. Ruled, not carded — a document lists things on rules. */
 export function CaptureListRow({ title, widthPx = 884, heightPx = 15402, image,
-                                status = "ready", flaggedCount = 0, gapCount = 0,
+                                status = "ready", flaggedCount = 0,
                                 incomplete = false, marks = [], onClick, style, ...rest }) {
   return (
     <button type="button" onClick={onClick}
@@ -24,7 +24,6 @@ export function CaptureListRow({ title, widthPx = 884, heightPx = 15402, image,
           {status !== "ready" && <StatusNote kind={status} size="small" />}
           {incomplete && <StatusNote kind="incomplete" size="small" />}
           {flaggedCount > 0 && <StatusNote kind="flagged" count={flaggedCount} size="small" />}
-          {gapCount > 0 && <StatusNote kind="gap" count={gapCount} size="small" />}
         </span>
       </span>
       <Icon name="chevron.right" size={16} style={{ color: "var(--ink-faint)" }} />

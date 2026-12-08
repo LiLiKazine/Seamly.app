@@ -27,6 +27,10 @@ function App() {
   const [startAt, setStartAt] = React.useState(1);
   const [overlay, setOverlay] = React.useState(null);
   const [empty, setEmpty] = React.useState(false);
+  /* Home opens on the NEWEST item. With this on, that is s1 — a broadcast whose
+     frames did not form one continuous scroll — so Home opens on the failed set. */
+  const [newestFailed, setNewestFailed] = React.useState(false);
+  const [sourceId, setSourceId] = React.useState("s1");
   const [imp, setImp] = React.useState(null);
 
   /* Import advances reading -> stitching -> done. The two phases are deliberately
@@ -53,6 +57,7 @@ function App() {
   const regular = sizeClass === "regular";
   const frame = FRAMES[sizeClass];
   const capture = CAPTURES.find((c) => c.id === id) || CAPTURES[0];
+  const source = SOURCES.find((s) => s.id === sourceId) || SOURCES[0];
 
   React.useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -61,8 +66,9 @@ function App() {
   const body = () => {
     switch (screen) {
       case "library":
-        return <LibraryScreen regular={regular} captures={CAPTURES}
+        return <LibraryScreen regular={regular} captures={CAPTURES} sources={SOURCES}
           onOpen={(c) => { setId(c.id); setScreen("review"); }}
+          onOpenSource={(s) => { setSourceId(s.id); setScreen("source"); }}
           onBack={() => setScreen("home")} onCapture={() => setScreen("firstrun")}
           onVideo={() => startImport("video")} onPhotos={() => startImport("photos")} />;
       case "review":
@@ -73,10 +79,18 @@ function App() {
       case "repair":
         return <RepairQueue regular={regular} capture={capture} startAt={startAt}
           onDone={() => setScreen("review")} onClose={() => setScreen("review")} />;
+      case "source":
+        return <SourceImagesScreen regular={regular} source={source}
+          onBack={() => setScreen("library")} onDelete={() => setScreen("library")}
+          onAgain={() => source.origin === "broadcast" ? setScreen("firstrun") : startImport(source.origin)}
+          onStitch={() => { setId("c2"); setScreen("review"); }} />;
       case "firstrun":
         return <FirstRun onDone={() => setScreen("home")} />;
       default:
         return <HomeScreen regular={regular} capture={capture} empty={empty}
+          source={newestFailed ? SOURCES[0] : null}
+          onDeleteSource={() => setNewestFailed(false)}
+          onAgain={() => setScreen("firstrun")}
           onLibrary={() => setScreen("library")}
           onReview={() => setScreen("review")}
           onRepair={(n) => { setStartAt(n); setScreen("repair"); }}
@@ -113,7 +127,10 @@ function App() {
           <Chip active={theme === "light"} onClick={() => setTheme("light")}>Desk</Chip>
           <Chip active={theme === "dark"} onClick={() => setTheme("dark")}>Night desk</Chip>
           {screen === "home" && (
-            <Chip active={empty} onClick={() => setEmpty(!empty)}>First launch</Chip>
+            <Chip active={empty} onClick={() => { setEmpty(!empty); setNewestFailed(false); }}>First launch</Chip>
+          )}
+          {screen === "home" && (
+            <Chip active={newestFailed} onClick={() => { setNewestFailed(!newestFailed); setEmpty(false); }}>Failed stitch</Chip>
           )}
         </div>
       </div>

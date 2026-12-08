@@ -19,8 +19,8 @@ export function QueuePrompt({ index = 1, total = 3, kind = "flagged", question,
       <header style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
         <span style={{ font: "var(--type-caps)", textTransform: "uppercase",
           letterSpacing: "var(--tracking-caps)",
-          color: kind === "gap" ? "var(--mark-gap)" : "var(--mark-flag)" }}>
-          {kind === "gap" ? "Gap" : "Uncertain seam"}
+          color: "var(--mark-flag)" }}>
+          {kind === "bars" ? "Bars uncertain" : "Uncertain seam"}
         </span>
         <span style={{ font: "var(--type-mono)", color: "var(--ink-faint)",
           fontVariantNumeric: "tabular-nums" }}>{index} of {total}</span>

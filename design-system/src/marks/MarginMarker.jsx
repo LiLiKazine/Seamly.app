@@ -9,8 +9,7 @@ import React from "react";
    ties the mark on the sheet to its row in the queue by number. */
 export function MarginMarker({ n, kind = "flagged", atPct = 0, selected = false,
                               onClick, style, ...rest }) {
-  const color = kind === "gap" ? "var(--mark-gap)"
-    : kind === "confident" ? "var(--ink-faint)" : "var(--mark-flag)";
+  const color = kind === "confident" ? "var(--ink-faint)" : "var(--mark-flag)";
   return (
     <button type="button" onClick={onClick} aria-label={`Mark ${n}`}
       style={{ position: "absolute", top: `${atPct}%`, left: 0,

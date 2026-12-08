@@ -14,5 +14,5 @@ Disabled dims to `--disabled-opacity`, the same as `Button`; a transparent butto
 | `symbol` | `string` | SF Symbol name |
 | `label` | `string` | accessible label, required |
 | `count` | `number` | renders a numeral, not a bare dot |
-| `tone` | `"ink"|"flag"|"gap"|"error"` |  |
+| `tone` | `"ink"|"flag"|"error"` |  |
 | `disabled` | `boolean` | dims to `--disabled-opacity`; e.g. Export while Review is still opening |

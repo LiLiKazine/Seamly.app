@@ -5,7 +5,7 @@ export interface IconButtonProps {
   label?: string;
   /** renders a numeral, not a bare dot */
   count?: number;
-  tone?: "ink"|"flag"|"gap"|"error";
+  tone?: "ink"|"flag"|"error";
   /** dims to --disabled-opacity, like Button; e.g. Export while Review is still opening */
   disabled?: boolean;
   style?: React.CSSProperties;

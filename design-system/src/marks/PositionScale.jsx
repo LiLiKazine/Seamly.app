@@ -9,7 +9,7 @@ export function PositionScale({ heightPx, viewportTopPct = 0, viewportPct = 14,
                                marks = [], orientation = "vertical", onScrub,
                                style, ...rest }) {
   const h = orientation === "horizontal";
-  const tone = { flagged: "var(--mark-flag)", gap: "var(--mark-gap)", confident: "var(--rule-strong)" };
+  const tone = { flagged: "var(--mark-flag)", confident: "var(--rule-strong)" };
 
   const scrub = (e) => {
     if (!onScrub) return;

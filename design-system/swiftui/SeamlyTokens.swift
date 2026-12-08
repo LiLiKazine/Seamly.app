@@ -75,7 +75,6 @@ public enum SeamlyColor {
     // Marks — one per kind of doubt. Never colour alone; always paired with text.
     public static let markOK    = Color.seamly(light: 0x3E6B4F, dark: 0x6FAE86)
     public static let markFlag  = Color.seamly(light: 0x8A6219, dark: 0xD9A544)
-    public static let markGap   = Color.seamly(light: 0xA6482A, dark: 0xD9754E)
     public static let markError = Color.seamly(light: 0xA3302B, dark: 0xD9615A)
 
     /// iOS system red for the live broadcast indicator. Never restyle.
@@ -84,7 +83,6 @@ public enum SeamlyColor {
     // Washes — status fills behind ink
     public static let washOK    = markOK.opacity(0.10)
     public static let washFlag  = markFlag.opacity(0.12)
-    public static let washGap   = markGap.opacity(0.11)
     public static let washError = markError.opacity(0.10)
 
     // Rules — a document is ruled, not shadowed
@@ -96,7 +94,6 @@ public enum SeamlyColor {
     /// margin's job, not this line's.
     public static let seamConfident = Color.seamly(light: 0x1F1D1A, dark: 0xF2EFE9).opacity(0.10)
     public static let seamFlag      = markFlag
-    public static let seamGap       = markGap
 }
 
 // MARK: - Type

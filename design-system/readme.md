@@ -12,8 +12,10 @@ component inventory mirroring its views.
 
 Every other image on your phone is uniformly true. A Seamly capture is assembled
 from evidence the user produced by scrolling, and its trustworthiness **varies
-along its length**: solid for 12 000 px, uncertain at three joins, missing
-1 200 px where they scrolled too fast.
+along its length**: solid for 12 000 px, uncertain at three joins. When the
+frames cannot form one continuous scroll at all, there is no capture: they stay
+**Source images**, and the app says so in one line rather than saving a capture
+with a hole in it.
 
 > A capture knows its own weak points, and can walk you through them.
 
@@ -24,7 +26,8 @@ making its doubts legible and answerable.
 
 **Return home.** The app is backgrounded while the user scrolls another app, so
 its most common launch context is *"I just stopped a broadcast — what did I
-get?"* It opens on the most recent capture, resolved. The capture affordance is
+get?"* It opens on the newest item, resolved — usually a capture, but a Source image set
+that could not be stitched when that is newest, so a failure is answered too. The capture affordance is
 permanently docked (`CaptureDock`), never a toolbar icon. With no captures, the
 empty state is capture-first for free.
 
@@ -55,7 +58,7 @@ rule of the direction.
 
 **Colour** — warm uncoated stock (`--paper` #ece9e3) a shade darker than white, so
 a capture's own edge separates it from the app. One accent, bookbinder's blue
-(`--accent` #33456b). Four muted marks — `--mark-flag`, `--mark-gap`,
+(`--accent` #33456b). Three muted marks — `--mark-flag`,
 `--mark-error`, `--mark-ok` — plus iOS red `--mark-rec` for live broadcast, which
 must never be restyled. Dark theme is a **night desk**, not an inversion: the
 ground darkens, the sheet stays paper-white, because a capture has its own

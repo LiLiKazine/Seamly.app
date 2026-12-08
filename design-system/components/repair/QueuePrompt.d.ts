@@ -1,7 +1,7 @@
 export interface QueuePromptProps {
   index?: number;
   total?: number;
-  kind?: "flagged"|"gap";
+  kind?: "flagged"|"bars";
   question?: string;
   detail?: string;
   /** current dy */

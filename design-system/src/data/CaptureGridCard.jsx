@@ -9,7 +9,7 @@ import { px } from "./proxy.js";
    cell size. The caption sits BELOW the sheet, on paper: a plate with a caption,
    not text burned over the image. */
 export function CaptureGridCard({ title, widthPx = 884, heightPx = 15402, image,
-                                 status = "ready", flaggedCount = 0, gapCount = 0,
+                                 status = "ready", flaggedCount = 0,
                                  incomplete = false, marks = [], selected = false,
                                  onClick, style, ...rest }) {
   return (
@@ -28,7 +28,6 @@ export function CaptureGridCard({ title, widthPx = 884, heightPx = 15402, image,
           {status !== "ready" && <StatusNote kind={status} size="small" />}
           {incomplete && <StatusNote kind="incomplete" size="small" />}
           {flaggedCount > 0 && <StatusNote kind="flagged" count={flaggedCount} size="small" />}
-          {gapCount > 0 && <StatusNote kind="gap" count={gapCount} size="small" />}
         </span>
       </span>
     </button>

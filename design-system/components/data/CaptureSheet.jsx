@@ -31,7 +31,7 @@ export function CaptureSheet({ image, ribbon = true, marks = [], children,
           {marks.map((m, i) => (
             <span key={i} aria-hidden="true" style={{ position: "absolute", left: 0, right: 0,
               top: `${m.atPct}%`, height: 2,
-              background: m.kind === "gap" ? "var(--mark-gap)" : "var(--mark-flag)" }} />
+              background: "var(--mark-flag)" }} />
           ))}
         </div>
       )}

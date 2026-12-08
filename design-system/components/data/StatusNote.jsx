@@ -7,10 +7,12 @@ const KINDS = {
   ready:      { label: "Ready",      symbol: "checkmark",               tone: "ok" },
   processing: { label: "Stitching…", symbol: "list.bullet",             tone: null },
   flagged:    { label: "flagged",    symbol: "flag",                    tone: "flag" },
-  gap:        { label: "gap",        symbol: "scissors",                tone: "gap" },
   incomplete: { label: "Incomplete", symbol: "exclamationmark.circle",  tone: "error" },
   bars:       { label: "bars uncertain", symbol: "rectangle.dashed",    tone: "flag" },
   failed:     { label: "Couldn't stitch", symbol: "exclamationmark.triangle", tone: "error" },
+  /* A Source image set: the frames are saved, the Stitch is not (yet). */
+  sourceReady:  { label: "Ready to stitch",  symbol: "photo.stack",              tone: null },
+  sourceFailed: { label: "Stitching failed", symbol: "exclamationmark.triangle", tone: "error" },
 };
 
 export function StatusNote({ kind = "ready", count, label, size = "medium", style, ...rest }) {

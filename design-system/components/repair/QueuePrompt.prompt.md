@@ -12,7 +12,7 @@ The repair model. One question at a time, zoomed to the problem. The affirmative
 |---|---|---|
 | `index` | `number` |  |
 | `total` | `number` |  |
-| `kind` | `"flagged"|"gap"` |  |
+| `kind` | `"flagged"|"bars"` |  |
 | `question` | `string` |  |
 | `detail` | `string` |  |
 | `value` | `number` | current dy |

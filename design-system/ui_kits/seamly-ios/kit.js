@@ -1,4 +1,3 @@
-/* ---- CaptureView ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
   const PROXY = DS && DS.PROXY_PATTERN || "repeating-linear-gradient(180deg,#fff 0 11px,#b9c3d0 11px 16px,#fff 16px 30px,#c8d1dc 30px 35px,#fff 35px 58px,#e6ebf1 58px 96px)";
@@ -40,7 +39,7 @@
       backgroundSize: capture.image ? "100% auto" : "auto",
       backgroundRepeat: "no-repeat",
       backgroundColor: "#fff"
-    } }, capture.marks.map((m, i) => /* @__PURE__ */ React.createElement(SeamMark, { key: i, kind: m.kind, atPct: m.atPct, lostPx: m.lostPx }))))), showScale && /* @__PURE__ */ React.createElement(
+    } }, capture.marks.map((m, i) => /* @__PURE__ */ React.createElement(SeamMark, { key: i, kind: m.kind, atPct: m.atPct }))))), showScale && /* @__PURE__ */ React.createElement(
       PositionScale,
       {
         heightPx: capture.heightPx,
@@ -54,14 +53,74 @@
   }
   Object.assign(window, { CaptureView });
 })();
-/* ---- HomeScreen ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
   const px = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
-  const { NavBar, IconButton, CaptureDock, StatusNote, EmptyState, Button, Icon } = DS;
+  const { NavBar, IconButton, CaptureDock, StatusNote, EmptyState, Button, Icon, CaptureSheet } = DS;
+  function SourceSetBody({ regular, source, onDelete, onAgain, onStitch }) {
+    const failed = source.status === "failed";
+    const unit = unitOf(source);
+    return /* @__PURE__ */ React.createElement("div", { style: {
+      display: "flex",
+      flexDirection: "column",
+      gap: "var(--s-5)",
+      flexGrow: 1,
+      minHeight: 0
+    } }, /* @__PURE__ */ React.createElement("div", { style: {
+      display: "grid",
+      gap: "var(--s-3)",
+      alignContent: "start",
+      gridTemplateColumns: regular ? "repeat(auto-fill, minmax(88px, 1fr))" : "repeat(4, minmax(0, 1fr))",
+      gridAutoRows: "max-content",
+      overflowY: "auto",
+      flexGrow: 1,
+      minHeight: 0
+    } }, Array.from({ length: source.frames }, (_, i) => /* @__PURE__ */ React.createElement(CaptureSheet, { key: i, ribbon: false, style: { aspectRatio: "9 / 19.5" } }))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: "var(--s-3)" } }, /* @__PURE__ */ React.createElement(StatusNote, { kind: failed ? "sourceFailed" : "sourceReady", style: { alignSelf: "flex-start" } }), failed && /* @__PURE__ */ React.createElement("p", { style: {
+      margin: 0,
+      font: "var(--type-body)",
+      color: "var(--ink)",
+      maxWidth: "var(--measure)",
+      textWrap: "pretty"
+    } }, "These ", unit, " don't form one continuous scroll.")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: "var(--s-4)" } }, /* @__PURE__ */ React.createElement(Button, { variant: "outline", symbol: "trash", onClick: onDelete, style: { flex: 1 } }, "Delete"), failed ? /* @__PURE__ */ React.createElement(Button, { variant: "filled", onClick: onAgain, style: { flex: 1 } }, againLabel(source)) : /* @__PURE__ */ React.createElement(Button, { variant: "filled", onClick: onStitch, style: { flex: 1 } }, "Stitch ", unit)));
+  }
+  function SourceImagesScreen({ regular, source, onBack, onDelete, onAgain, onStitch }) {
+    const gutter = regular ? "var(--gutter-regular)" : "var(--gutter-compact)";
+    return /* @__PURE__ */ React.createElement("div", { style: {
+      height: "100%",
+      display: "flex",
+      flexDirection: "column",
+      background: "var(--paper)"
+    } }, /* @__PURE__ */ React.createElement(
+      NavBar,
+      {
+        title: "Source images",
+        subtitle: `${source.frames} ${unitOf(source)}`,
+        onBack,
+        backLabel: regular ? "Library" : ""
+      }
+    ), /* @__PURE__ */ React.createElement("div", { style: {
+      flexGrow: 1,
+      minHeight: 0,
+      display: "flex",
+      padding: `var(--s-4) ${gutter} var(--safe-bottom)`,
+      maxWidth: regular ? 720 : "none",
+      width: "100%",
+      margin: "0 auto"
+    } }, /* @__PURE__ */ React.createElement(
+      SourceSetBody,
+      {
+        regular,
+        source,
+        onDelete,
+        onAgain,
+        onStitch
+      }
+    )));
+  }
   function HomeScreen({
     regular,
     capture,
+    source,
     empty,
     onLibrary,
     onReview,
@@ -69,7 +128,9 @@
     onHelp,
     onCapture,
     onVideo,
-    onPhotos
+    onPhotos,
+    onDeleteSource,
+    onAgain
   }) {
     const marks = capture ? capture.findings.length : 0;
     const gutter = regular ? "var(--gutter-regular)" : "var(--gutter-compact)";
@@ -101,6 +162,48 @@
           body: "Record your screen while you scroll another app, and Seamly stitches everything you reveal into one image."
         }
       )), /* @__PURE__ */ React.createElement("div", { style: { padding: `var(--s-5) ${gutter} var(--safe-bottom)` } }, /* @__PURE__ */ React.createElement(CaptureDock, { onRecord: onCapture, onVideo, onPhotos })));
+    }
+    const bar = /* @__PURE__ */ React.createElement(
+      NavBar,
+      {
+        title: "Seamly",
+        trailing: /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(IconButton, { symbol: "list.bullet", label: "Library", onClick: onLibrary }), /* @__PURE__ */ React.createElement(IconButton, { symbol: "questionmark.circle", label: "How it works", onClick: onHelp }))
+      }
+    );
+    const dock = /* @__PURE__ */ React.createElement("div", { style: { padding: `var(--s-5) ${gutter} var(--safe-bottom)` } }, /* @__PURE__ */ React.createElement(CaptureDock, { onRecord: onCapture, onVideo, onPhotos }));
+    if (source) {
+      return /* @__PURE__ */ React.createElement("div", { style: {
+        height: "100%",
+        display: "flex",
+        flexDirection: "column",
+        background: "var(--paper)"
+      } }, bar, /* @__PURE__ */ React.createElement("div", { style: {
+        padding: `0 ${gutter}`,
+        display: "flex",
+        alignItems: "baseline",
+        justifyContent: "space-between",
+        gap: "var(--s-4)"
+      } }, /* @__PURE__ */ React.createElement("span", { style: { font: "var(--type-largetitle)", letterSpacing: "var(--tracking-display)" } }, source.title), /* @__PURE__ */ React.createElement("span", { style: {
+        font: "var(--type-mono)",
+        color: "var(--ink-faint)",
+        fontVariantNumeric: "tabular-nums"
+      } }, source.frames, " ", unitOf(source))), /* @__PURE__ */ React.createElement("div", { style: {
+        flexGrow: 1,
+        minHeight: 0,
+        display: "flex",
+        padding: `var(--s-5) ${gutter} 0`,
+        maxWidth: regular ? 720 : "none",
+        width: "100%",
+        margin: "0 auto"
+      } }, /* @__PURE__ */ React.createElement(
+        SourceSetBody,
+        {
+          regular,
+          source,
+          onDelete: onDeleteSource,
+          onAgain
+        }
+      )), dock);
     }
     return /* @__PURE__ */ React.createElement("div", { style: {
       height: "100%",
@@ -138,7 +241,7 @@
       justifyContent: "space-between",
       gap: "var(--s-4)",
       minHeight: 44
-    } }, marks > 0 ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { display: "flex", gap: "var(--s-3)", flexWrap: "wrap" } }, flagged(capture) > 0 && /* @__PURE__ */ React.createElement(StatusNote, { kind: "flagged", count: flagged(capture) }), gaps(capture) > 0 && /* @__PURE__ */ React.createElement(StatusNote, { kind: "gap", count: gaps(capture) })), /* @__PURE__ */ React.createElement(Button, { variant: "plain", onClick: onReview }, "Review them ", /* @__PURE__ */ React.createElement(Icon, { name: "arrow.right", size: 16 }))) : /* @__PURE__ */ React.createElement("span", { style: {
+    } }, marks > 0 ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { display: "flex", gap: "var(--s-3)", flexWrap: "wrap" } }, flagged(capture) > 0 && /* @__PURE__ */ React.createElement(StatusNote, { kind: "flagged", count: flagged(capture) })), /* @__PURE__ */ React.createElement(Button, { variant: "plain", onClick: onReview }, "Review them ", /* @__PURE__ */ React.createElement(Icon, { name: "arrow.right", size: 16 }))) : /* @__PURE__ */ React.createElement("span", { style: {
       display: "flex",
       alignItems: "center",
       gap: "var(--s-4)",
@@ -146,14 +249,78 @@
       justifyContent: "space-between"
     } }, /* @__PURE__ */ React.createElement(StatusNote, { kind: "ready", label: "Every seam matched confidently" }), /* @__PURE__ */ React.createElement(Button, { variant: "plain", onClick: onReview }, "Open"))), /* @__PURE__ */ React.createElement("div", { style: { padding: `var(--s-5) ${gutter} var(--safe-bottom)` } }, /* @__PURE__ */ React.createElement(CaptureDock, { onRecord: onCapture, onVideo, onPhotos })));
   }
-  Object.assign(window, { HomeScreen });
+  Object.assign(window, { HomeScreen, SourceImagesScreen });
 })();
-/* ---- LibraryScreen ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
-  const { NavBar, IconButton, CaptureListRow, CaptureGridCard, CaptureDock, ImportRow } = DS;
-  function LibraryScreen({ regular, captures, onOpen, onBack, onCapture, onVideo, onPhotos }) {
+  const {
+    NavBar,
+    IconButton,
+    CaptureListRow,
+    CaptureGridCard,
+    CaptureDock,
+    ImportRow,
+    StatusNote,
+    Icon
+  } = DS;
+  const ORIGIN = { broadcast: "a recording", video: "a video", photos: "Photos" };
+  function SourceSetRow({ source, onClick }) {
+    return /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        type: "button",
+        onClick,
+        style: {
+          display: "flex",
+          alignItems: "center",
+          gap: "var(--s-4)",
+          width: "100%",
+          padding: "var(--s-4) 0",
+          background: "transparent",
+          border: "none",
+          borderBottom: "1px solid var(--rule-faint)",
+          cursor: "pointer",
+          textAlign: "left",
+          color: "var(--ink)"
+        }
+      },
+      /* @__PURE__ */ React.createElement("span", { style: {
+        width: 46,
+        height: 46,
+        flex: "none",
+        display: "grid",
+        placeItems: "center",
+        color: "var(--accent)"
+      } }, /* @__PURE__ */ React.createElement(Icon, { name: "photo.stack", size: 26 })),
+      /* @__PURE__ */ React.createElement("span", { style: { display: "flex", flexDirection: "column", gap: 4, flexGrow: 1, minWidth: 0 } }, /* @__PURE__ */ React.createElement("span", { style: { font: "var(--type-headline)" } }, source.title), /* @__PURE__ */ React.createElement("span", { style: {
+        font: "var(--type-mono)",
+        fontSize: 11,
+        color: "var(--ink-faint)",
+        fontVariantNumeric: "tabular-nums"
+      } }, source.frames, " ", unitOf(source), " \xB7 from ", ORIGIN[source.origin]), /* @__PURE__ */ React.createElement("span", { style: { display: "flex" } }, /* @__PURE__ */ React.createElement(StatusNote, { kind: source.status === "failed" ? "sourceFailed" : "sourceReady", size: "small" }))),
+      /* @__PURE__ */ React.createElement(Icon, { name: "chevron.right", size: 16, style: { color: "var(--ink-faint)" } })
+    );
+  }
+  const heading = (text, first) => /* @__PURE__ */ React.createElement("div", { style: {
+    font: "var(--type-caps)",
+    textTransform: "uppercase",
+    letterSpacing: "var(--tracking-caps)",
+    color: "var(--ink-faint)",
+    margin: first ? "var(--s-5) 0 var(--s-2)" : "var(--s-7) 0 var(--s-2)"
+  } }, text);
+  function LibraryScreen({
+    regular,
+    captures,
+    sources = [],
+    onOpen,
+    onOpenSource,
+    onBack,
+    onCapture,
+    onVideo,
+    onPhotos
+  }) {
     const gutter = regular ? "var(--gutter-regular)" : "var(--gutter-compact)";
+    const count = captures.length + sources.length;
     return /* @__PURE__ */ React.createElement("div", { style: {
       height: "100%",
       display: "flex",
@@ -164,16 +331,16 @@
       {
         large: true,
         title: "Library",
-        subtitle: `${captures.length} captures`,
+        subtitle: `${count} items`,
         onBack,
         backLabel: "",
         trailing: /* @__PURE__ */ React.createElement(IconButton, { symbol: "plus.viewfinder", label: "Capture", onClick: onCapture })
       }
-    ), /* @__PURE__ */ React.createElement("div", { style: { flexGrow: 1, overflow: "auto", padding: `0 ${gutter} var(--s-8)` } }, regular ? /* @__PURE__ */ React.createElement("div", { style: {
+    ), /* @__PURE__ */ React.createElement("div", { style: { flexGrow: 1, overflow: "auto", padding: `0 ${gutter} var(--s-8)` } }, sources.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { maxWidth: regular ? 620 : "none" } }, heading("Source images", true), sources.map((s) => /* @__PURE__ */ React.createElement(SourceSetRow, { key: s.id, source: s, onClick: () => onOpenSource(s) }))), sources.length > 0 && heading("Stitches", false), regular ? /* @__PURE__ */ React.createElement("div", { style: {
       display: "grid",
       gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))",
       gap: "var(--s-7)",
-      paddingTop: "var(--s-5)"
+      paddingTop: sources.length ? 0 : "var(--s-5)"
     } }, captures.map((c) => /* @__PURE__ */ React.createElement(
       CaptureGridCard,
       {
@@ -184,7 +351,6 @@
         image: c.image,
         marks: c.marks.filter((m) => m.n),
         flaggedCount: flagged(c),
-        gapCount: gaps(c),
         incomplete: c.incomplete,
         onClick: () => onOpen(c)
       }
@@ -198,7 +364,6 @@
         image: c.image,
         marks: c.marks.filter((m) => m.n),
         flaggedCount: flagged(c),
-        gapCount: gaps(c),
         incomplete: c.incomplete,
         onClick: () => onOpen(c)
       }
@@ -212,13 +377,12 @@
   }
   Object.assign(window, { LibraryScreen });
 })();
-/* ---- ReviewScreen ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
   const px = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
   const { NavBar, IconButton, Button, StatusNote, Icon } = DS;
   function FindingLine({ f, selected, onClick }) {
-    const color = f.kind === "gap" ? "var(--mark-gap)" : "var(--mark-flag)";
+    const color = "var(--mark-flag)";
     return /* @__PURE__ */ React.createElement(
       "button",
       {
@@ -255,7 +419,7 @@
         fontSize: 11,
         color: "var(--ink-faint)",
         fontVariantNumeric: "tabular-nums"
-      } }, f.dy != null ? `dy ${f.dy > 0 ? "+" : ""}${f.dy} px` : "never revealed", f.conf != null ? ` \xB7 conf ${f.conf}` : ""))
+      } }, f.dy != null ? `dy ${f.dy > 0 ? "+" : ""}${f.dy} px` : "", f.conf != null ? ` \xB7 conf ${f.conf}` : ""))
     );
   }
   function ReviewScreen({ regular, capture, onBack, onRepair, onExport }) {
@@ -350,11 +514,10 @@
       justifyContent: "space-between",
       gap: "var(--s-4)",
       minHeight: 52
-    } }, findings.length ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { display: "flex", gap: "var(--s-3)", flexWrap: "wrap" } }, flagged(capture) > 0 && /* @__PURE__ */ React.createElement(StatusNote, { kind: "flagged", count: flagged(capture) }), gaps(capture) > 0 && /* @__PURE__ */ React.createElement(StatusNote, { kind: "gap", count: gaps(capture) })), /* @__PURE__ */ React.createElement(Button, { variant: "filled", onClick: () => onRepair(1) }, "Review them ", /* @__PURE__ */ React.createElement(Icon, { name: "arrow.right", size: 16 }))) : /* @__PURE__ */ React.createElement(StatusNote, { kind: "ready", label: "Every seam matched confidently" })));
+    } }, findings.length ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { display: "flex", gap: "var(--s-3)", flexWrap: "wrap" } }, flagged(capture) > 0 && /* @__PURE__ */ React.createElement(StatusNote, { kind: "flagged", count: flagged(capture) })), /* @__PURE__ */ React.createElement(Button, { variant: "filled", onClick: () => onRepair(1) }, "Review them ", /* @__PURE__ */ React.createElement(Icon, { name: "arrow.right", size: 16 }))) : /* @__PURE__ */ React.createElement(StatusNote, { kind: "ready", label: "Every seam matched confidently" })));
   }
   Object.assign(window, { ReviewScreen });
 })();
-/* ---- RepairQueue ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
   const { QueuePrompt, StepperRow, Button, NavBar, IconButton, EmptyState } = DS;
@@ -465,7 +628,6 @@
   }
   Object.assign(window, { RepairQueue });
 })();
-/* ---- Sheets ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
   const px = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
@@ -625,7 +787,6 @@
   }
   Object.assign(window, { ExportSheet, FirstRun, ImportSheet });
 })();
-/* ---- App ---- */
 (function() {
   const DS = window.SeamlyKit || window.SeamlyApp_f9e883 || window.SeamlyPaper;
   const FRAMES = { compact: { w: 393, h: 812 }, regular: { w: 900, h: 700 } };
@@ -657,6 +818,8 @@
     const [startAt, setStartAt] = React.useState(1);
     const [overlay, setOverlay] = React.useState(null);
     const [empty, setEmpty] = React.useState(false);
+    const [newestFailed, setNewestFailed] = React.useState(false);
+    const [sourceId, setSourceId] = React.useState("s1");
     const [imp, setImp] = React.useState(null);
     React.useEffect(() => {
       if (!imp || imp.error || imp.phase === "done") return;
@@ -673,10 +836,11 @@
       }), 750);
       return () => clearTimeout(t);
     }, [imp]);
-    const startImport = (source, failNext) => setImp({ source, phase: "reading", progress: 0.12, frames: 0, failNext });
+    const startImport = (source2, failNext) => setImp({ source: source2, phase: "reading", progress: 0.12, frames: 0, failNext });
     const regular = sizeClass === "regular";
     const frame = FRAMES[sizeClass];
     const capture = CAPTURES.find((c) => c.id === id) || CAPTURES[0];
+    const source = SOURCES.find((s) => s.id === sourceId) || SOURCES[0];
     React.useEffect(() => {
       document.documentElement.setAttribute("data-theme", theme);
     }, [theme]);
@@ -688,9 +852,14 @@
             {
               regular,
               captures: CAPTURES,
+              sources: SOURCES,
               onOpen: (c) => {
                 setId(c.id);
                 setScreen("review");
+              },
+              onOpenSource: (s) => {
+                setSourceId(s.id);
+                setScreen("source");
               },
               onBack: () => setScreen("home"),
               onCapture: () => setScreen("firstrun"),
@@ -723,6 +892,21 @@
               onClose: () => setScreen("review")
             }
           );
+        case "source":
+          return /* @__PURE__ */ React.createElement(
+            SourceImagesScreen,
+            {
+              regular,
+              source,
+              onBack: () => setScreen("library"),
+              onDelete: () => setScreen("library"),
+              onAgain: () => source.origin === "broadcast" ? setScreen("firstrun") : startImport(source.origin),
+              onStitch: () => {
+                setId("c2");
+                setScreen("review");
+              }
+            }
+          );
         case "firstrun":
           return /* @__PURE__ */ React.createElement(FirstRun, { onDone: () => setScreen("home") });
         default:
@@ -732,6 +916,9 @@
               regular,
               capture,
               empty,
+              source: newestFailed ? SOURCES[0] : null,
+              onDeleteSource: () => setNewestFailed(false),
+              onAgain: () => setScreen("firstrun"),
               onLibrary: () => setScreen("library"),
               onReview: () => setScreen("review"),
               onRepair: (n) => {
@@ -763,7 +950,13 @@
     } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React.createElement(Chip, { active: !regular, onClick: () => setSizeClass("compact") }, "Compact \xB7 iPhone"), /* @__PURE__ */ React.createElement(Chip, { active: regular, onClick: () => setSizeClass("regular") }, "Regular \xB7 iPad")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6 } }, ["home", "library", "review", "repair", "firstrun"].map((s) => /* @__PURE__ */ React.createElement(Chip, { key: s, active: screen === s, onClick: () => {
       setScreen(s);
       setOverlay(null);
-    } }, s === "firstrun" ? "first run" : s))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React.createElement(Chip, { active: !!imp, onClick: () => startImport("video") }, "Import"), imp && !imp.error && imp.phase !== "done" && /* @__PURE__ */ React.createElement(Chip, { onClick: () => setImp(Object.assign({}, imp, { failNext: true })) }, "Make it fail")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React.createElement(Chip, { active: theme === "light", onClick: () => setTheme("light") }, "Desk"), /* @__PURE__ */ React.createElement(Chip, { active: theme === "dark", onClick: () => setTheme("dark") }, "Night desk"), screen === "home" && /* @__PURE__ */ React.createElement(Chip, { active: empty, onClick: () => setEmpty(!empty) }, "First launch"))), /* @__PURE__ */ React.createElement("div", { style: {
+    } }, s === "firstrun" ? "first run" : s))), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React.createElement(Chip, { active: !!imp, onClick: () => startImport("video") }, "Import"), imp && !imp.error && imp.phase !== "done" && /* @__PURE__ */ React.createElement(Chip, { onClick: () => setImp(Object.assign({}, imp, { failNext: true })) }, "Make it fail")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6 } }, /* @__PURE__ */ React.createElement(Chip, { active: theme === "light", onClick: () => setTheme("light") }, "Desk"), /* @__PURE__ */ React.createElement(Chip, { active: theme === "dark", onClick: () => setTheme("dark") }, "Night desk"), screen === "home" && /* @__PURE__ */ React.createElement(Chip, { active: empty, onClick: () => {
+      setEmpty(!empty);
+      setNewestFailed(false);
+    } }, "First launch"), screen === "home" && /* @__PURE__ */ React.createElement(Chip, { active: newestFailed, onClick: () => {
+      setNewestFailed(!newestFailed);
+      setEmpty(false);
+    } }, "Failed stitch"))), /* @__PURE__ */ React.createElement("div", { style: {
       width: frame.w,
       height: frame.h,
       position: "relative",

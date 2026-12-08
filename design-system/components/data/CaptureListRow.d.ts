@@ -3,7 +3,6 @@ export interface CaptureListRowProps {
   widthPx?: number;
   heightPx?: number;
   flaggedCount?: number;
-  gapCount?: number;
   incomplete?: boolean;
   style?: React.CSSProperties;
 }

@@ -43,7 +43,7 @@ function CaptureView({ capture, zoom = 1, top = 0, selected, onSelect, onScrub,
             backgroundRepeat: "no-repeat",
             backgroundColor: "#fff" }}>
             {capture.marks.map((m, i) => (
-              <SeamMark key={i} kind={m.kind} atPct={m.atPct} lostPx={m.lostPx} />
+              <SeamMark key={i} kind={m.kind} atPct={m.atPct} />
             ))}
           </div>
         </div>

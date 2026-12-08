@@ -15,7 +15,7 @@
 const { NavBar, IconButton, Button, StatusNote, Icon } = DS;
 
 function FindingLine({ f, selected, onClick }) {
-  const color = f.kind === "gap" ? "var(--mark-gap)" : "var(--mark-flag)";
+  const color = "var(--mark-flag)";
   return (
     <button type="button" onClick={onClick}
       style={{ display: "flex", gap: "var(--s-4)", alignItems: "flex-start", width: "100%",
@@ -29,7 +29,7 @@ function FindingLine({ f, selected, onClick }) {
         <span style={{ font: "var(--type-subheadline)" }}>{f.title}</span>
         <span style={{ font: "var(--type-mono)", fontSize: 11, color: "var(--ink-faint)",
           fontVariantNumeric: "tabular-nums" }}>
-          {f.dy != null ? `dy ${f.dy > 0 ? "+" : ""}${f.dy} px` : "never revealed"}
+          {f.dy != null ? `dy ${f.dy > 0 ? "+" : ""}${f.dy} px` : ""}
           {f.conf != null ? ` · conf ${f.conf}` : ""}
         </span>
       </span>
@@ -114,7 +114,6 @@ function ReviewScreen({ regular, capture, onBack, onRepair, onExport }) {
           <>
             <span style={{ display: "flex", gap: "var(--s-3)", flexWrap: "wrap" }}>
               {flagged(capture) > 0 && <StatusNote kind="flagged" count={flagged(capture)} />}
-              {gaps(capture) > 0 && <StatusNote kind="gap" count={gaps(capture)} />}
             </span>
             <Button variant="filled" onClick={() => onRepair(1)}>
               Review them <Icon name="arrow.right" size={16} />

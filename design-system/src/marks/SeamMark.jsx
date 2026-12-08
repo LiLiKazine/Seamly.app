@@ -9,23 +9,14 @@ import React from "react";
 const KIND = {
   confident: { color: "var(--seam-confident)", width: "var(--seam-width)", style: "solid" },
   flagged:   { color: "var(--seam-flag)",      width: "var(--seam-width-mark)", style: "solid" },
-  gap:       { color: "var(--seam-gap)",       width: "var(--seam-width-mark)", style: "dashed" },
 };
 
-export function SeamMark({ kind = "confident", atPct = 0, lostPx, style, ...rest }) {
+export function SeamMark({ kind = "confident", atPct = 0, style, ...rest }) {
   const k = KIND[kind] || KIND.confident;
   return (
     <div aria-hidden="true"
       style={{ position: "absolute", left: 0, right: 0, top: `${atPct}%`,
         borderTop: `${k.width} ${k.style} ${k.color}`, pointerEvents: "none", ...style }}
-      {...rest}>
-      {kind === "gap" && lostPx != null && (
-        <span style={{ position: "absolute", right: 6, top: 3, font: "var(--type-mono)",
-          fontSize: 10, color: "var(--mark-gap)", background: "var(--sheet)",
-          padding: "1px 4px", fontVariantNumeric: "tabular-nums" }}>
-          {lostPx} px lost
-        </span>
-      )}
-    </div>
+      {...rest} />
   );
 }
