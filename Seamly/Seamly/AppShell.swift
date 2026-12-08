@@ -48,7 +48,8 @@ struct AppShell: View {
                 onRepair: { repairTarget = RepairTarget(captureID: $0, finding: $1) },
                 onHelp: { showFirstRun = true },
                 onVideo: { importSource = .video },
-                onPhotos: { importSource = .photos }
+                onPhotos: { importSource = .photos },
+                onChooseAgain: chooseAgain
             )
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: Route.self) { route in
@@ -152,11 +153,13 @@ struct AppShell: View {
             SourceImagesScreen(
                 sourceID: id,
                 model: model,
+                liveCapture: liveCapture.availability,
                 onBack: { path.removeLast() },
                 onStitched: { stitchID in
                     guard path.last == route else { return }
                     path[path.count - 1] = .review(stitchID)
-                }
+                },
+                onChooseAgain: chooseAgain
             )
         case .review(let id):
             ReviewScreen(
@@ -166,6 +169,16 @@ struct AppShell: View {
                 onRepair: { repairTarget = RepairTarget(captureID: id, finding: $0) },
                 onExport: { exportTarget = id }
             )
+        }
+    }
+
+    /// A failed set's way to a new one: the picker it came from. A broadcast set records again
+    /// through its own picker-backed slab and never reaches here.
+    private func chooseAgain(_ origin: SourceOrigin) {
+        switch origin {
+        case .photos: importSource = .photos
+        case .video: importSource = .video
+        case .broadcast: break // Recorded through `RecordSlab`; nothing to present.
         }
     }
 

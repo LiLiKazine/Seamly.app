@@ -5,6 +5,26 @@ import StitchKit
 
 /// One stored capture — a session on disk plus its derived display state.
 @MainActor
+/// One entry in the Library: a Stitch, or the Source image set it has not yet become.
+enum LibraryItem: Identifiable {
+    case stitch(Capture)
+    case source(SavedSourceImages)
+
+    var id: UUID {
+        switch self {
+        case .stitch(let capture): capture.id
+        case .source(let source): source.id
+        }
+    }
+
+    var createdAt: Date {
+        switch self {
+        case .stitch(let capture): capture.session.createdAt
+        case .source(let source): source.createdAt
+        }
+    }
+}
+
 struct Capture: Identifiable {
     enum Phase: Equatable {
         case processing
@@ -53,6 +73,14 @@ struct Capture: Identifiable {
 final class CaptureModel {
     private(set) var captures: [Capture] = []
     private(set) var sources: [SavedSourceImages] = []
+
+    /// What Home opens on: the newest Stitch or Source image set, whichever was made last. A set
+    /// that could not be stitched is still the answer to "what did I get?". On a tie the Stitch
+    /// wins, because a set and the Stitch published from it coexist only for a moment.
+    var newestItem: LibraryItem? {
+        let items = captures.map(LibraryItem.stitch) + sources.map(LibraryItem.source)
+        return items.max { $0.createdAt < $1.createdAt }
+    }
     private(set) var activeSourceIDs: Set<UUID> = []
     private(set) var importedSourceID: UUID?
     /// Set when the most recent pickup produced nothing stitchable, for a friendly nudge.
@@ -556,6 +584,61 @@ final class CaptureModel {
             diag.log("exportPDF: \(session.id.uuidString.prefix(8)) FAILED: \(error) (\(error.localizedDescription))")
         }
         return try result.get()
+    }
+
+    /// One saved frame of a set, scaled to `maxPixelWidth`, for the set's grid. A frame that cannot
+    /// be read is logged and drawn as an empty plate — the set itself says what went wrong.
+    func sourceFrameThumbnail(_ source: SavedSourceImages, at index: Int, maxPixelWidth: Int) async -> CGImage? {
+        let keyframe = source.keyframes[index]
+        let url = sourceStore.keyframeURL(keyframe, sourceID: source.id)
+        let colorSpaceName = source.colorSpaceNames[index]
+        let result: Result<CGImage, Error> = await Task.detached {
+            Result {
+                // No name is KeyframeIO's own default; a name iOS does not know is a defect.
+                let space: CGColorSpace? = try colorSpaceName.map { name in
+                    guard let space = CGColorSpace(name: name as CFString) else { throw ThumbnailError.colorSpace(name) }
+                    return space
+                }
+                let full = try KeyframeIO.readRaw(
+                    from: url, width: keyframe.pixelWidth, height: keyframe.pixelHeight, colorSpace: space
+                )
+                return try Self.scaled(full, toWidth: maxPixelWidth)
+            }
+        }.value
+        switch result {
+        case .success(let image):
+            return image
+        case .failure(let error):
+            diag.log("source frame \(source.id.uuidString.prefix(8))#\(index): thumbnail FAILED: \(error)")
+            return nil
+        }
+    }
+
+    private nonisolated static func scaled(_ image: CGImage, toWidth width: Int) throws -> CGImage {
+        guard image.width > width else { return image }
+        let height = max(1, image.height * width / image.width)
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { throw ThumbnailError.context }
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let scaled = context.makeImage() else { throw ThumbnailError.context }
+        return scaled
+    }
+
+    private enum ThumbnailError: Error { case context, colorSpace(String) }
+
+    /// Delete a Source image set and its frames. Waits for a stitch attempt on it to end first.
+    func deleteSource(_ id: UUID) async {
+        do {
+            try await sourceImportWorkflow.delete(sourceID: id)
+        } catch {
+            // Still reload, but log: the set will reappear and the user can try again.
+            diag.log("delete[source]: \(id.uuidString.prefix(8)) FAILED: \(error)")
+        }
+        reloadPhotoSources()
     }
 
     /// Delete a capture from disk and the list. Waits for any repair or publication of the same

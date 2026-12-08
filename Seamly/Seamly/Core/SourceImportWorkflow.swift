@@ -13,6 +13,12 @@ nonisolated struct SourceImportWorkflow: Sendable {
     func stitch(sourceID: UUID) async throws -> UUID {
         try await SourceImportCoordinator.shared.stitch(sourceID: sourceID, in: sourceStore, with: planner)
     }
+
+    /// Remove a set's frames, after any stitch attempt on it has finished — so a delete never
+    /// pulls keyframes out from under a plan, and a set published meanwhile is already gone.
+    func delete(sourceID: UUID) async throws {
+        try await SourceImportCoordinator.shared.delete(sourceID: sourceID, in: sourceStore)
+    }
 }
 
 private actor SourceImportCoordinator {
@@ -20,6 +26,14 @@ private actor SourceImportCoordinator {
 
     private var waiters: [URL: [CheckedContinuation<Void, Never>]] = [:]
     private var publishedDestinations: [URL: UUID] = [:]
+
+    func delete(sourceID: UUID, in sourceStore: SourceImageStore) async throws {
+        let sourceFolder = sourceStore.folder(for: sourceID)
+        while waiters[sourceFolder] != nil {
+            await withCheckedContinuation { waiters[sourceFolder, default: []].append($0) }
+        }
+        try sourceStore.delete(sourceID: sourceID)
+    }
 
     func stitch(sourceID: UUID, in sourceStore: SourceImageStore, with planner: any SourcePlanning) async throws -> UUID {
         let sourceFolder = sourceStore.folder(for: sourceID)

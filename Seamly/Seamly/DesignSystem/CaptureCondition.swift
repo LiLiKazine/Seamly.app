@@ -247,16 +247,26 @@ nonisolated extension CaptureCondition {
         origin == .photos || origin == nil ? "images" : "frames"
     }
 
-    /// "7 frames · from a recording"
-    static func sourceSummary(_ source: SavedSourceImages) -> String {
+    /// "7 frames"
+    static func sourceCount(_ source: SavedSourceImages) -> String {
         let count = source.keyframes.count
         let unit = count == 1 ? String(sourceUnit(source.origin).dropLast()) : sourceUnit(source.origin)
+        return "\(count) \(unit)"
+    }
+
+    /// What the set offers once it cannot be stitched: the way to make a new one.
+    static func againLabel(_ origin: SourceOrigin) -> String {
+        origin == .broadcast ? "Record again" : "Choose again"
+    }
+
+    /// "7 frames · from a recording"
+    static func sourceSummary(_ source: SavedSourceImages) -> String {
         let from = switch source.origin {
         case .photos: "Photos"
         case .video: "a video"
         case .broadcast: "a recording"
         }
-        return "\(count) \(unit) · from \(from)"
+        return "\(sourceCount(source)) · from \(from)"
     }
 
     /// An error we have no wording for. Prefer whatever the error itself says — a Foundation or

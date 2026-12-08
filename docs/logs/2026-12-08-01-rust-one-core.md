@@ -57,8 +57,18 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   `plan_source(frames, OrderStrategy) -> Result<FrozenPlan, PlanError>`. Three strategies, not
   the plan's two: `AnyChain` (Photos), `RecoverOrInputOrder` (broadcast), `InputOrder` (video).
   `InputOrder` measures only adjacent pairs, so a long video costs O(n) matches, not O(n²).
+- Task 5: `CaptureModel.newestItem: LibraryItem?` (`.stitch` or `.source`, by `createdAt`, the
+  Stitch winning a tie) is what Home opens on. A set renders through `SourceSetBody` — frames,
+  `StatusNote`, the one-line reason, Delete plus Record again / Choose again, or Stitch for an
+  untried set — shared with `SourceImagesScreen`. `CaptureModel.deleteSource` waits for any stitch
+  attempt on the set (`SourceImportCoordinator.delete`). The dock's picker slab is now
+  `RecordSlab`, so "Record again" is a second real picker rather than a hint at the dock.
 
 ## What Was Discovered
+
+- "Record again" cannot be an ordinary button: no API starts a broadcast, only the system picker
+  does. Extracting the dock's picker-under-an-opaque-slab into `RecordSlab` keeps the
+  never-fade rule in one place while giving the failed broadcast set the kit's button.
 
 - A failed set offers no "Retry": the same frames plan the same way, so retry would be a button
   that cannot help. "Choose again" covers video as well as Photos, since both start in a picker.

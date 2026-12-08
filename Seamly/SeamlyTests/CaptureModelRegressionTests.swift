@@ -322,4 +322,88 @@ struct CaptureModelRegressionTests {
         let log = Diagnostics.readAll(containerURL: groupContainer)
         #expect(!log.contains("\(shortID) FAILED to import"))
     }
+
+    // MARK: Home opens on the newest item, of either kind
+
+    @Test func newestItemIsAFailedSourceSetWhenItIsNewer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let planner = SwitchablePlanner(connected: true)
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
+
+        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .video)
+        let stitch = try #require(model.captures.first)
+        await planner.set(connected: false)
+        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        let set = try #require(model.sources.first)
+
+        #expect(model.newestItem?.id == set.id)
+        guard case .source(let newest) = model.newestItem else {
+            Issue.record("newest item is not the failed set: \(String(describing: model.newestItem))")
+            return
+        }
+        #expect(newest.status == .failed(.disconnected))
+        #expect(model.newestItem?.id != stitch.id)
+    }
+
+    @Test func newestItemIsTheStitchOnceTheSetIsStitched() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let planner = SwitchablePlanner(connected: false)
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
+
+        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        let set = try #require(model.sources.first)
+        #expect(model.newestItem?.id == set.id)
+
+        await planner.set(connected: true)
+        let stitchID = try #require(await model.retrySource(sourceID: set.id))
+
+        #expect(model.sources.isEmpty)
+        #expect(model.newestItem?.id == stitchID)
+        guard case .stitch = model.newestItem else {
+            Issue.record("newest item is not the Stitch: \(String(describing: model.newestItem))")
+            return
+        }
+    }
+
+    @Test func deletingASourceSetRemovesItFromDiskAndHome() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: SwitchablePlanner(connected: false))
+
+        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        let set = try #require(model.sources.first)
+        await model.deleteSource(set.id)
+
+        #expect(model.sources.isEmpty)
+        #expect(model.newestItem == nil)
+        let relaunched = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: SwitchablePlanner(connected: false))
+        await relaunched.refresh()
+        #expect(relaunched.sources.isEmpty)
+    }
+}
+
+/// Plans a three-frame chain while connected; reports a disconnected set otherwise.
+private actor SwitchablePlanner: SourcePlanning {
+    private var connected: Bool
+
+    init(connected: Bool) { self.connected = connected }
+
+    func set(connected: Bool) { self.connected = connected }
+
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
+        guard connected else { throw SourcePlanningError.disconnected }
+        return FrozenSourcePlan(
+            orderedInputIndices: Array(inputs.indices),
+            seams: (0..<(inputs.count - 1)).map {
+                SourcePlanSeam(fromIndex: $0, dx: 0, dy: 140, confidence: 0.9, isLowConfidence: false)
+            },
+            automaticBars: [],
+            orderAssumed: false
+        )
+    }
 }

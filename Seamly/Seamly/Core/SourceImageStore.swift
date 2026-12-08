@@ -227,6 +227,15 @@ nonisolated struct SourceImageStore: Sendable {
         }
     }
 
+    /// Delete a saved set. A set already gone is the outcome asked for, not a failure.
+    func delete(sourceID: UUID) throws {
+        do {
+            try FileManager.default.removeItem(at: folder(for: sourceID))
+        } catch let error as CocoaError where Self.isMissingFile(error) {
+            // Already removed — by its own publication, or another window's delete.
+        }
+    }
+
     func removeStaging(for id: UUID) {
         removeFolder(at: folder(for: id))
     }

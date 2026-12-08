@@ -1,60 +1,62 @@
 import SwiftUI
 
+/// A Source image set opened from the Library: the same body as Home's, under its own bar.
 struct SourceImagesScreen: View {
     let sourceID: UUID
     let model: CaptureModel
+    var liveCapture: LiveCaptureAvailability = .available
     let onBack: () -> Void
     let onStitched: (UUID) -> Void
+    let onChooseAgain: (SourceOrigin) -> Void
 
-    @State private var retry: Task<Void, Never>?
+    @Environment(\.horizontalSizeClass) private var hSize
+    @State private var work: Task<Void, Never>?
 
     private var source: SavedSourceImages? {
         model.sources.first { $0.id == sourceID }
-    }
-
-    private var isStitching: Bool {
-        model.activeSourceIDs.contains(sourceID)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             NavBar(
                 title: "Source images",
-                subtitle: source.map(CaptureCondition.sourceSummary),
+                subtitle: source.map(CaptureCondition.sourceCount),
                 onBack: {
-                    retry?.cancel()
+                    work?.cancel()
                     onBack()
                 }
             )
-            VStack(alignment: .leading, spacing: SeamlySpace.s5) {
-                if isStitching {
-                    ProgressNote(label: "Stitching…", value: nil)
-                } else if let source {
-                    if case .failed(let failure) = source.status {
-                        Text(CaptureCondition.sourceMessage(for: failure, origin: source.origin))
-                            .font(SeamlyFont.body)
-                            .foregroundStyle(SeamlyColor.markError)
-                    }
-                    SeamlyButton(retryButtonTitle(for: source)) {
-                        retry = Task {
+            if let source {
+                SourceSetBody(
+                    source: source,
+                    model: model,
+                    liveCapture: liveCapture,
+                    onDelete: {
+                        work = Task {
+                            await model.deleteSource(sourceID)
+                            guard !Task.isCancelled else { return }
+                            onBack()
+                        }
+                    },
+                    onChooseAgain: onChooseAgain,
+                    onStitch: {
+                        work = Task {
                             guard let stitchID = await model.retrySource(sourceID: sourceID),
                                   !Task.isCancelled else { return }
                             onStitched(stitchID)
                         }
                     }
-                    .accessibilityIdentifier("retry-source-images")
-                }
+                )
+                .padding(.horizontal, hSize == .regular ? SeamlySpace.gutterRegular : SeamlySpace.gutterCompact)
+                .padding(.top, SeamlySpace.s4)
+                .padding(.bottom, SeamlySpace.s5)
+                .frame(maxWidth: hSize == .regular ? 720 : .infinity)
+                .frame(maxWidth: .infinity)
             }
-            .padding(SeamlySpace.gutterCompact)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SeamlyColor.paper)
-        .onDisappear { retry?.cancel() }
-    }
-
-    private func retryButtonTitle(for source: SavedSourceImages) -> String {
-        if case .failed = source.status { return "Retry stitching" }
-        return "Stitch images"
+        .onDisappear { work?.cancel() }
     }
 }

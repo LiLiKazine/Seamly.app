@@ -20,33 +20,53 @@ struct HomeScreen: View {
     var onHelp: () -> Void
     var onVideo: () -> Void
     var onPhotos: () -> Void
+    /// Choose again, for a failed set that came from a picker.
+    var onChooseAgain: (SourceOrigin) -> Void
 
     @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
 
     private var layout: SeamlyLayout { SeamlyLayout(horizontal: hSize, vertical: vSize) }
-    private var capture: Capture? { model.captures.first }
+    @State private var sourceWork: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
-            if let capture {
+            switch model.newestItem {
+            case .stitch(let capture):
                 header(capture)
                 stage(capture)
                 statusRow(capture)
-            } else {
-                NavBar(title: "Seamly", subtitle: "Capture beyond the screen", large: true) {
-                    if !model.sources.isEmpty {
-                        IconButton(symbol: "list.bullet", label: "Library", action: onLibrary)
+            case .source(let source):
+                // The newest item is a Source image set that has not become a capture. Home
+                // still answers "what did I get?" — honestly: the frames, and why they are not
+                // a capture yet.
+                sourceHeader(source)
+                SourceSetBody(
+                    source: source,
+                    model: model,
+                    liveCapture: liveCapture,
+                    onDelete: {
+                        sourceWork = Task { await model.deleteSource(source.id) }
+                    },
+                    onChooseAgain: onChooseAgain,
+                    onStitch: {
+                        // Success needs no navigation: the Stitch becomes the newest item.
+                        sourceWork = Task { _ = await model.retrySource(sourceID: source.id) }
                     }
+                )
+                .padding(.horizontal, layout.gutter)
+                .padding(.top, SeamlySpace.s5)
+                .frame(maxWidth: layout.isRegular ? 720 : .infinity)
+                .frame(maxWidth: .infinity)
+            case nil:
+                NavBar(title: "Seamly", subtitle: "Capture beyond the screen", large: true) {
                     IconButton(symbol: "questionmark.circle", label: "How it works", action: onHelp)
                 }
                 Spacer(minLength: 0)
                 EmptyState(
                     symbol: "plus.viewfinder",
-                    title: model.sources.isEmpty ? "Nothing captured yet" : "Source images saved",
-                    message: model.sources.isEmpty
-                        ? "Record your screen while you scroll another app, and Seamly stitches everything you reveal into one image."
-                        : "Open Library to stitch your saved images."
+                    title: "Nothing captured yet",
+                    message: "Record your screen while you scroll another app, and Seamly stitches everything you reveal into one image."
                 )
                 Spacer(minLength: 0)
             }
@@ -56,6 +76,26 @@ struct HomeScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SeamlyColor.paper)
+    }
+
+    @ViewBuilder
+    private func sourceHeader(_ source: SavedSourceImages) -> some View {
+        NavBar(title: "Seamly") {
+            IconButton(symbol: "list.bullet", label: "Library", action: onLibrary)
+            IconButton(symbol: "questionmark.circle", label: "How it works", action: onHelp)
+        }
+        HStack(alignment: .firstTextBaseline, spacing: SeamlySpace.s4) {
+            Text(source.title)
+                .font(SeamlyFont.largeTitle)
+                .foregroundStyle(SeamlyColor.ink)
+                .seamlyDisplayTracking()
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: SeamlySpace.s4)
+            Text(CaptureCondition.sourceCount(source))
+                .font(SeamlyFont.mono)
+                .foregroundStyle(SeamlyColor.inkFaint)
+        }
+        .padding(.horizontal, layout.gutter)
     }
 
     // MARK: - Header
