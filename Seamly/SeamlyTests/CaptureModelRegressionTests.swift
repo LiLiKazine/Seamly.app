@@ -57,9 +57,8 @@ struct CaptureModelRegressionTests {
         }
 
         // Seed a second, real capture straight onto disk — not yet assembled. Writing it
-        // directly (not via `MediaImporter`) keeps this test from also depending on
-        // `MediaImporter`'s own order-recovery search, a separate, larger cost unrelated to
-        // what's under test here (see the report's note on the `runImport` gap).
+        // directly (not through an import) keeps this test from also depending on planning, a
+        // separate cost unrelated to what's under test here.
         let arrivingID = UUID()
         let arrivingFolder = try store.createFolder(for: arrivingID)
         var arriving = StitchSession(
@@ -226,7 +225,7 @@ struct CaptureModelRegressionTests {
         try fm.createDirectory(at: app, withIntermediateDirectories: true)
 
         let model = CaptureModel(appContainer: app, groupContainer: nil)
-        // A single photo: `MediaImporter` rejects fewer than two as `.notEnoughContent`.
+        // A single photo: staging rejects fewer than two as insufficient input.
         let single = MediaImportTests.slices(count: 1, width: 120, sliceH: 360, dy: 140)
 
         await model.importPhotos(single)

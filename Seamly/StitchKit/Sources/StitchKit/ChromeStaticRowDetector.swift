@@ -8,7 +8,6 @@ import Foundation
 ///
 /// - `KeyframeSelector` calls `staticMask` during live capture, so fixed bars can't pin the
 ///   measured scroll to zero.
-/// - `BatchStitcher` calls `isStatic` for the stable baseline of each keyframe's chrome measurement.
 ///
 /// "Still" is not simply "same brightness": a translucent bar's pixels track whatever scrolls
 /// behind it. See `isStatic` and `structureTolerance` / `translucencyMeanCeiling`.
@@ -18,7 +17,7 @@ import Foundation
 /// This type used to also accumulate a multi-frame *consensus* band (`observe` / `lockedBand` /
 /// `bandChangedSharply`) for `PositionTracker`'s incremental tracking. Both were removed in
 /// 2026-07-25-01: capture had moved to `ScrollCaptureDriver`/`KeyframeSelector`, which bank
-/// keyframes and leave every geometry decision to `BatchStitcher` at import, so nothing outside
+/// keyframes and leave every geometry decision to the planner at import, so nothing outside
 /// tests had constructed a tracker for some time.
 public struct ChromeStaticRowDetector: Sendable {
     /// Max mean difference for a row to still count as static (0...1 luminance).
@@ -97,7 +96,7 @@ public struct ChromeStaticRowDetector: Sendable {
     /// identically row to row scores a centered difference of exactly 0 while its brightness swings
     /// by 0.5+, so it would be cropped as chrome.
     ///
-    /// **Only `BatchStitcher`'s persisted chrome measurement passes `true`.** `staticMask` deliberately does not,
+    /// **Only the retired `BatchStitcher`'s chrome measurement passed `true`.** `staticMask` deliberately does not,
     /// because it feeds `OffsetMatcher` rather than the crop: masking a translucent bar out of the
     /// match removes signal rather than cleaning it.
     ///
@@ -113,7 +112,7 @@ public struct ChromeStaticRowDetector: Sendable {
     /// recovered offset, and a lot in confidence. Masked and unmasked agree on `dy` for every
     /// adjacent pair on `youtube-*`, `baidu-*` and `wechat-*` bar one (baidu 4-5, where both are
     /// wrong). Where they differ is fit — `youtube` 3-4 scores 0.824 masked against 0.340
-    /// unmasked. See `BatchStitcher.downwardMatch`.
+    /// unmasked.
     func isStatic(_ a: FrameProfile, _ b: FrameProfile, row: Int, allowingTranslucency: Bool = false) -> Bool {
         guard abs(a.variances[row] - b.variances[row]) <= varianceTolerance else { return false }
         if abs(a.means[row] - b.means[row]) <= meanTolerance { return true }

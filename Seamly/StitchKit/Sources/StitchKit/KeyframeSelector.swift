@@ -5,8 +5,8 @@ import Foundation
 /// This is deliberately *dumb* compared to `PositionTracker`: it keeps only the last committed
 /// frame's profile and commits whenever the view has scrolled at least `commitFraction` of a
 /// frame since then. It does not track absolute position, relocalize, break segments, or build
-/// seams or chrome measurements — the app re-derives all geometry from captured keyframes with
-/// `BatchStitcher`. Moving that intelligence off the real-time, memory-constrained extension
+/// seams or chrome measurements — the app plans all geometry from captured keyframes through
+/// the Rust planner. Moving that intelligence off the real-time, memory-constrained extension
 /// path is what makes capture robust: the extension's one job is to bank overlapping keyframes.
 ///
 /// Matching uses the adaptive static-chrome mask so fixed bars (status/nav) can't pin the

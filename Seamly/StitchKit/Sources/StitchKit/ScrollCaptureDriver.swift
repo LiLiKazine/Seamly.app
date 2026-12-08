@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// The pure, `Sendable` capture loop — the picking parallel to `BatchStitcher`'s assembly.
+/// The pure, `Sendable` capture loop — the picking that feeds the app's planner.
 ///
 /// `SampleHandler` used to hold this loop inline, tangled with ReplayKit, the App Group, disk
 /// writes, and haptics, so none of it could run or be tested off-device. Extracting it here lets

@@ -204,8 +204,8 @@ struct StitchRepairCoordinationTests {
 
     // MARK: - Initial publication
 
-    /// The group import moves a finished broadcast into app storage, then resolves, freezes and
-    /// rewrites its manifest. An open that arrives meanwhile must wait for that last write.
+    /// The group import adopts a finished broadcast as a Source image set, plans it and publishes
+    /// its frozen manifest. An open that arrives meanwhile must wait for that last write.
     @Test func openDuringGroupImportWaitsForTheFrozenManifest() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -257,40 +257,6 @@ struct StitchRepairCoordinationTests {
         #expect(try await RustStitchService(appContainer: app).openStitch(id: id).revision == opened.revision)
         #expect(importing.isRepairable(id))
         #expect(other.captures.first { $0.id == id }?.session == onDisk)
-    }
-
-    @Test func videoAndPhotoPublicationHoldTheGateUntilTheFrozenWrite() async throws {
-        let fm = FileManager.default
-        let app = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? fm.removeItem(at: app) }
-        try fm.createDirectory(at: app, withIntermediateDirectories: true)
-        let store = SessionStore(containerURL: app)
-        let coordinator = StitchStoreCoordinator.shared(forAppContainer: app)
-        let id = UUID()
-
-        let hold = Checkpoint()
-        let holder = Task { await coordinator.withExclusiveAccess(to: id) { await hold.arrive() } }
-        await hold.waitForArrival()
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
-        let write = Task {
-            try await MediaImporter.write(images: images, into: store, id: id, strategy: .inputOrder,
-                                          source: .video, diag: Diagnostics(containerURL: nil, category: .app))
-        }
-        try await waitUntil { await coordinator.waitingCount(for: id) == 1 }
-        #expect(!fm.fileExists(atPath: store.folder(for: id).path), "nothing is written before the gate")
-        let model = CaptureModel(appContainer: app, groupContainer: nil)
-        #expect(!model.isRepairable(id))
-
-        let open = Task { try await model.openStitch(id) }
-        try await waitUntil { await coordinator.waitingCount(for: id) == 2 }
-        hold.release()
-        await holder.value
-
-        #expect(try await write.value == id)
-        let opened = try await open.value
-        #expect(opened.session == (try store.readManifest(for: id)))
-        #expect(opened.session.seams.count == 2)
-        #expect(model.isRepairable(id))
     }
 
     // MARK: - Swift readers of a Rust save

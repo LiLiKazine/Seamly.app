@@ -26,7 +26,7 @@ struct ImportSheet: View {
     ///
     /// `CaptureModel`'s two published flags do not cover the whole job, and inferring "finished"
     /// from their absence claimed success before the work began: `importPhotos` never sets
-    /// `importProgress` at all, and neither flag is up during `MediaImporter.write`. So picking
+    /// `importProgress` at all, and neither flag is up while frames are being saved. So picking
     /// six screenshots showed a green "✓ Stitched." with a Done button for the entire decode and
     /// write, then flipped back to "Stitching…". A false success is the one thing this app's
     /// error handling exists to prevent — it cannot be a gap between two other flags.

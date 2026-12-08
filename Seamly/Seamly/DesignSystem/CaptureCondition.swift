@@ -170,7 +170,7 @@ nonisolated extension CaptureCondition {
 
     static func message(for error: Error) -> String {
         switch error {
-        case Compositor.CompositorError.noKeyframes, BatchStitcher.StitchError.empty:
+        case Compositor.CompositorError.noKeyframes:
             "There was nothing saved to put together."
         case Compositor.CompositorError.contextFailure:
             "There wasn't enough memory to build an image this long."
@@ -184,8 +184,6 @@ nonisolated extension CaptureCondition {
             "That file doesn't have any video in it."
         case VideoKeyframeSource.VideoError.readFailed:
             "That video couldn't be read."
-        case MediaImporter.ImportError.notEnoughContent:
-            "There wasn't enough here to join together."
         case SourcePlanningError.insufficientInput:
             sourceMessage(for: .insufficientInput)
         case SourcePlanningError.invalidInput:

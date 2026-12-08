@@ -7,9 +7,9 @@ import StitchKit
 /// "From Photos" with the screenshots picked out of order — the reported failure: a set that
 /// stitches perfectly when tapped top-to-bottom shatters when tapped in a random order.
 ///
-/// Order recovery was not at fault. `BatchStitcher.plan` recovers this set exactly from any
-/// permutation (`ScreenshotOrderRecoveryTests` pins that on the same pixels). The loss happened
-/// one layer up: `resolveGeometry`'s `.recoverOrInputOrder` gate treated a low-confidence *seam*
+/// Order recovery was not at fault. The Swift planner of the time recovered this set exactly from
+/// any permutation. The loss happened one layer up: its `.recoverOrInputOrder` gate treated a
+/// low-confidence *seam*
 /// as evidence that the recovered *order* was untrustworthy. At the time, this set's seam 2→3
 /// measured 0.368 — under the 0.4 floor — so the correct recovered order was discarded in favour
 /// of pick order on every import. It now measures about 0.726; the policy test injects a 0.8 flag
@@ -37,9 +37,8 @@ struct PhotoPickOrderTests {
         .deletingLastPathComponent()        // Seamly/
         .appendingPathComponent("StitchKit/Tests/StitchKitTests/Fixtures/Screenshots")
 
-    /// Copy `names` into a fresh session folder as PNG keyframes, indexed in the order given (the
-    /// pick order), and return the manifest. PNGs rather than `.bgra`: `loadKeyframe` picks the
-    /// reader by extension, and these are 15 MB each raw.
+    /// Decode `names` into a fresh folder as raw sRGB keyframes — the Photos adapter's layout —
+    /// indexed in the order given (the pick order), and return the manifest.
     private func writePickedSession(_ names: [String], root: URL) throws -> (StitchSession, URL) {
         let store = SessionStore(containerURL: root)
         let id = UUID()
@@ -47,9 +46,8 @@ struct PhotoPickOrderTests {
         var session = StitchSession(id: id, createdAt: Date(), status: .complete, deviceScale: 1,
                                     orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String)
         for (i, name) in names.enumerated() {
-            let source = Self.fixtures.appendingPathComponent(name)
-            try FileManager.default.copyItem(at: source, to: folder.appendingPathComponent(name))
-            let image = try KeyframeIO.read(from: source)
+            let image = try SourcePlanningParityTests.sRGB(decoding: Self.fixtures.appendingPathComponent(name))
+            try KeyframeIO.writeRaw(image, to: folder.appendingPathComponent(name))
             session.keyframes.append(Keyframe(filename: name, pixelWidth: image.width,
                                               pixelHeight: image.height, index: i))
         }
@@ -59,43 +57,22 @@ struct PhotoPickOrderTests {
 
     /// The regression. Screenshots handed over in a scrambled pick order must come back in scroll
     /// order — recovery already knows it, and one fuzzy seam is no reason to unlearn it.
-    @Test func shuffledPickOrderIsReorderedIntoScrollOrder() throws {
+    @Test func shuffledPickOrderIsReorderedIntoScrollOrder() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let picked = [Self.scrollOrder[2], Self.scrollOrder[0], Self.scrollOrder[1]]
         let (session, folder) = try writePickedSession(picked, root: root)
 
-        let resolved = try StitchAssembler.resolveGeometry(session, in: folder, strategy: .recoverOrInputOrder)
+        let inputs = session.keyframes.map {
+            SourcePlanInput(url: folder.appendingPathComponent($0.filename), pixelWidth: $0.pixelWidth,
+                            pixelHeight: $0.pixelHeight, colorSpaceName: CGColorSpace.sRGB as String)
+        }
+        let plan = try await RustSourcePlanner().planSource(inputs, strategy: .anyChain)
 
-        #expect(resolved.keyframes.map(\.filename) == Self.scrollOrder,
+        #expect(plan.orderedInputIndices.map { picked[$0] } == Self.scrollOrder,
                 "kept the pick order instead of the recovered scroll order")
-        #expect(resolved.keyframes.map(\.index) == [0, 1, 2])
-        #expect(resolved.segmentBreaks.isEmpty)
+        // A complete recovered chain is not a guess, however fuzzy one of its seams is.
+        #expect(!plan.orderAssumed)
     }
 
-    /// The badge means "the order is a guess". A complete recovered chain is not a guess, however
-    /// fuzzy one of its seams is, so it must not be badged — otherwise the badge degrades into
-    /// "recovery wasn't perfect" and stops telling the user anything actionable. The fuzzy seam is
-    /// still reported, on the seam itself, where the editor already surfaces it.
-    ///
-    /// The flag threshold is raised so the fuzzy seam is guaranteed rather than hoped for. This
-    /// set used to score 0.368 on seam 2→3 and now scores 0.726 — same offsets, better-calibrated
-    /// confidence after the masked overlap floor was corrected — so at the shipping 0.4 there is
-    /// no longer a fuzzy seam here to not-badge, and the assertion below would pass without ever
-    /// exercising the bug it was written for.
-    @Test func aFuzzySeamDoesNotBadgeTheOrderAsAssumed() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let (session, folder) = try writePickedSession(Self.scrollOrder, root: root)
-
-        let resolved = try StitchAssembler.resolveGeometry(
-            session, in: folder,
-            strategy: .recoverOrInputOrder,
-            stitcher: BatchStitcher(lowConfidenceSeam: 0.8)
-        )
-
-        let fuzzy = resolved.seams.filter(\.isLowConfidence)
-        #expect(!fuzzy.isEmpty, "flag threshold no longer reproduces the trap: \(resolved.seams.map(\.confidence))")
-        #expect(resolved.orderAssumed == false, "a fully chained recovery was badged 'order assumed'")
-    }
 }

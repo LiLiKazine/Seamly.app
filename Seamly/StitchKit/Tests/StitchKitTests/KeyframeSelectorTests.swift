@@ -5,7 +5,7 @@ import Foundation
 /// `KeyframeSelector` is the dumb, robust replacement for the extension's real-time
 /// `PositionTracker` + `FrameSelector`: it commits a keyframe whenever the view has scrolled a
 /// set fraction of a frame since the last committed keyframe, and reports overlap for the safety
-/// cue. It does NOT build order/seams/bands — the app re-derives those with `BatchStitcher`.
+/// cue. It does NOT build order/seams/bands — the app plans those through the Rust planner.
 @Suite struct KeyframeSelectorTests {
 
     /// A profile = the window `[offset, offset+height)` of a monotonic ramp signal, so the

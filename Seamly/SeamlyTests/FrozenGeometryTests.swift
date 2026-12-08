@@ -4,9 +4,9 @@ import Foundation
 import StitchKit
 @testable import Seamly
 
-/// Freezing moves seam refinement out of the draw path and into import, so the manifest becomes
-/// the authority on geometry. That is what lets a user's hand-made alignment survive — and it is
-/// only safe if it changes nothing else, which is what these pin.
+/// The manifest is the authority on geometry: the Rust planner freezes every offset at import, and
+/// the draw path must use the stored number verbatim. That is what lets a user's hand-made
+/// alignment survive.
 struct FrozenGeometryTests {
 
     // MARK: - Helpers
@@ -63,49 +63,7 @@ struct FrozenGeometryTests {
         return session
     }
 
-    private func loader(_ session: StitchSession, _ folder: URL) -> (Keyframe) throws -> CGImage {
-        let cs = StitchAssembler.colorSpace(for: session)
-        return { try StitchAssembler.loadKeyframe($0, in: folder, colorSpace: cs) }
-    }
-
-    private func pixelsAreIdentical(_ a: CGImage, _ b: CGImage) -> Bool {
-        guard a.width == b.width, a.height == b.height,
-              let da = a.dataProvider?.data, let db = b.dataProvider?.data else { return false }
-        return (da as Data) == (db as Data)
-    }
-
-    /// The three `Screenshots` fixtures, full resolution (1320×2868), in scroll order. Real
-    /// pixels: a synthetic ramp has one unambiguous score minimum, which is exactly the property
-    /// that let a green synthetic suite hide a real bug here three times.
-    private func realScreenshots() throws -> [CGImage] {
-        let dir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()            // SeamlyTests
-            .deletingLastPathComponent()            // Seamly
-            .appendingPathComponent("StitchKit/Tests/StitchKitTests/Fixtures/Screenshots")
-        return try ["IMG_1757.PNG", "IMG_1758.PNG", "IMG_1759.PNG"].map {
-            try KeyframeIO.read(from: dir.appendingPathComponent($0))
-        }
-    }
-
     // MARK: - Tests
-
-    /// The contract: a stored offset that is wrong by less than the refinement window is corrected
-    /// to the pixel-exact value and *persisted*, instead of being corrected invisibly on every draw.
-    @Test func freezingCorrectsAStoredOffsetToThePixelExactValue() throws {
-        let folder = try temporaryFolder()
-        let source = makeSource(width: 240, height: 1200)
-        let trueDy = 300
-        var session = try stage([crop(source, y: 0, height: 600), crop(source, y: trueDy, height: 600)], in: folder)
-        session.seams = [Seam(fromIndex: 0, provisionalDy: trueDy + 9, confidence: 0.5)]
-
-        let frozen = try StitchAssembler.freezeGeometry(session, in: folder)
-
-        #expect(frozen.seams[0].provisionalDy == trueDy)
-        // Everything the planner decided about this seam is left alone, so no user-facing wording
-        // shifts as a side effect of freezing.
-        #expect(frozen.seams[0].confidence == 0.5)
-        #expect(frozen.seams[0].isLowConfidence == false)
-    }
 
     /// The property repair depends on: once frozen, the draw path uses the stored number verbatim.
     /// Output height is a direct read-out of the offset used — with no chrome, a two-frame strip is
@@ -123,42 +81,4 @@ struct FrozenGeometryTests {
         #expect(image.height == 600 + 291)
     }
 
-    /// The whole safety argument for moving refinement: today's image is `refine(stored)`, and the
-    /// new path is `composite(freeze(stored))` with refinement disabled. Same function, same
-    /// inputs, so the bytes must match. On real pixels, because this is precisely where synthetic
-    /// fixtures have lied before.
-    @Test func freezingThenDrawingMatchesRefiningWhileDrawing() throws {
-        let folder = try temporaryFolder()
-        let base = try stage(try realScreenshots(), in: folder)
-        let coarse = try StitchAssembler.resolveGeometry(base, in: folder, strategy: .recoverOrInputOrder)
-        let load = loader(coarse, folder)
-
-        let today = try Compositor(refinementDelta: 16).composite(coarse, images: load)
-        let frozen = try StitchAssembler.freezeGeometry(coarse, in: folder)
-        let now = try Compositor(refinementDelta: 0).composite(frozen, images: load)
-
-        #expect(pixelsAreIdentical(today, now))
-    }
-
-    /// The call site: an import must leave a frozen manifest on disk, or every capture silently
-    /// composites from coarse offsets. Compared against the same reference image as above.
-    @Test func importingThroughMediaImporterLeavesAFrozenManifest() async throws {
-        let container = try temporaryFolder()
-        let store = SessionStore(containerURL: container)
-        let diag = Diagnostics(containerURL: nil, category: .app)
-        let images = try realScreenshots()
-
-        let id = try await MediaImporter.write(
-            images: images, into: store, strategy: .recoverOrInputOrder, source: .photos, diag: diag
-        )
-        let stored = try store.readManifest(for: id)
-        let imported = try StitchAssembler.composite(stored, in: store.folder(for: id))
-
-        let reference = try temporaryFolder()
-        let base = try stage(images, in: reference)
-        let coarse = try StitchAssembler.resolveGeometry(base, in: reference, strategy: .recoverOrInputOrder)
-        let expected = try Compositor(refinementDelta: 16).composite(coarse, images: loader(coarse, reference))
-
-        #expect(pixelsAreIdentical(imported, expected))
-    }
 }

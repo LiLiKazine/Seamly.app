@@ -50,7 +50,7 @@ public struct Compositor: Sendable {
     /// nonzero horizontal component or a low-confidence vertical match.
     ///
     /// Refinement matches with each frame's resolved chrome **masked out**, the same restriction
-    /// `BatchStitcher` applies to its own matching. This was the last matching path that scored
+    /// the planner applies to its own matching. This was the last matching path that scored
     /// chrome rows as if they were content.
     ///
     /// Measured on `youtube-*` (660×1434, half-res, chrome 115/124), refined `dy` against a
@@ -200,7 +200,7 @@ public struct Compositor: Sendable {
     ///
     /// Uses the session's own stored offsets, which is correct for every app-side caller: the
     /// draw path is `refinementDelta: 0`, so the manifest is the authority and refinement is
-    /// a no-op. See `StitchAssembler.freezeGeometry`.
+    /// a no-op: the Rust planner froze every offset at import.
     public func placement(_ session: StitchSession) -> Placement {
         Placement(spans: layoutSpans(session, dyByFrom: offsets(session.seams)))
     }

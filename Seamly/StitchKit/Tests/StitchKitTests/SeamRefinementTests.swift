@@ -21,10 +21,20 @@ import Foundation
         }
     }
 
+    /// The youtube set's frozen offsets (`stitch-core/tests/source_planning.rs`), each pushed a few
+    /// pixels off so refinement has real work to do inside its ±16 px window.
+    private static let provisionalDy = [744 + 6, 717 - 5, 726 + 4, 755 - 6, 721 + 5]
+
     private func plannedSessionWithManualChrome(_ images: [CGImage]) throws -> StitchSession {
-        var session = try BatchStitcher().plan(images, assumingOrder: Array(0..<images.count)).session
-        // These compositor tests must not depend on BatchStitcher populating keyframe chrome.
-        // Seed the known youtube fixture chrome directly.
+        var session = StitchSession(
+            id: UUID(), createdAt: Date(), status: .complete, deviceScale: 1, orientation: .portrait
+        )
+        session.keyframes = images.enumerated().map { index, image in
+            Keyframe(filename: "kf-\(index)", pixelWidth: image.width, pixelHeight: image.height, index: index)
+        }
+        session.seams = Self.provisionalDy.enumerated().map { index, dy in
+            Seam(fromIndex: index, provisionalDy: dy, confidence: 0.9, isLowConfidence: false)
+        }
         session.keyframeChrome = session.keyframes.map {
             KeyframeChrome(
                 keyframeID: $0.id,

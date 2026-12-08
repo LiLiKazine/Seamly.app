@@ -150,13 +150,11 @@ struct CaptureConditionTests {
         let errors: [Error] = [
             Compositor.CompositorError.noKeyframes,
             Compositor.CompositorError.contextFailure,
-            BatchStitcher.StitchError.empty,
             KeyframeIO.IOError.decodeFailed,
             KeyframeIO.IOError.encodeFailed,
             KeyframeIO.IOError.sizeMismatch,
             VideoKeyframeSource.VideoError.noVideoTrack,
             VideoKeyframeSource.VideoError.readFailed(nil),
-            MediaImporter.ImportError.notEnoughContent,
             KeyframeChromeValidationError(issues: [.duplicateRecord(keyframeID: UUID())])
         ]
         for error in errors {

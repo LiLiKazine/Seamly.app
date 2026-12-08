@@ -10,8 +10,8 @@ import StitchKit
 /// Receives live screen frames from ReplayKit and does only the minimum real-time work:
 /// profile each frame and, via `KeyframeSelector`, bank a keyframe whenever the view has
 /// scrolled far enough. It builds **no** geometry (order/seams/segments/bands) and does no
-/// compositing — the app re-derives all of that from the captured keyframes with
-/// `BatchStitcher`. Keeping the extension's job to "save overlapping keyframes + a keyframe list"
+/// compositing — the app plans all of that from the captured keyframes through the Rust
+/// planner. Keeping the extension's job to "save overlapping keyframes + a keyframe list"
 /// is what makes capture robust; the fragile streaming tracker used to lose lock and produce
 /// nothing.
 ///
@@ -158,7 +158,7 @@ class SampleHandler: RPBroadcastSampleHandler {
     // MARK: - Keyframe commit
 
     /// Bank one driver-selected keyframe: write its raw bytes and append its manifest entry. No
-    /// order/seams/segments/bands here — the app re-derives all geometry with `BatchStitcher`.
+    /// order/seams/segments/bands here — the app plans all geometry through the Rust planner.
     private func commitKeyframe(_ captured: ScrollCaptureDriver.CapturedKeyframe) {
         guard var session, let folder, let store else { return }
         let image = captured.image

@@ -63,8 +63,26 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   untried set — shared with `SourceImagesScreen`. `CaptureModel.deleteSource` waits for any stitch
   attempt on the set (`SourceImportCoordinator.delete`). The dock's picker slab is now
   `RecordSlab`, so "Record again" is a second real picker rather than a hint at the dock.
+- Task 6: `SourcePlanningParityTests` ran Rust against `BatchStitcher` + `freezeGeometry` over all
+  eleven real sets (five screenshot sets, three broadcast prefixes, three recordings). Ten matched
+  exactly — order, `orderAssumed`, frozen dy/dx, bar extents — and both planners called `baidu`,
+  `wechat` and `CKHQ1876` disconnected. The results are now literals: image sets in
+  `stitch-core/tests/source_planning.rs` (`#[ignore]`, decoded through macOS ImageIO), recordings
+  in the Swift test (decoding needs AVFoundation and the selector). The `baidu` known issue moved
+  to Rust as `#[should_panic]` on the unchanged one-chain assertion. Retired: `BatchStitcher`,
+  `stitch-cli`, `stitch-harness`/`StitchHarness`, `MediaImporter`, and `StitchAssembler`'s
+  `resolveGeometry`/`freezeGeometry`/`remapKeyframeChrome`, with every test that only exercised them.
 
 ## What Was Discovered
+
+- **The one parity difference is a Rust win.** On `DSNN4777.MP4`, `BatchStitcher` joined keyframes
+  0→1 at dy 2147, which repeats a whole feed card across the cut; Rust's 844 continues into the next
+  card (the card's top sits at ≈1468 in frame 0 and ≈620 in frame 1). Rust also reads frame 0's
+  bottom bar as 251 rather than 238 — 13 more rows of uniform card margin that frame 1 supplies, so
+  the render does not change. Pinned as the named exception `dsnnFirstJoin`.
+- **Broadcast planning is quadratic.** `RecoverOrInputOrder` matches every ordered pair: about
+  12 ms a pair in release on an M-series Mac, so 6 keyframes plan in 0.4 s, 24 in 7 s and 36 in
+  15 s (worst case — a set that does not chain). A phone is slower. Not fixed here.
 
 - "Record again" cannot be an ordinary button: no API starts a broadcast, only the system picker
   does. Extracting the dock's picker-under-an-opaque-slab into `RecordSlab` keeps the

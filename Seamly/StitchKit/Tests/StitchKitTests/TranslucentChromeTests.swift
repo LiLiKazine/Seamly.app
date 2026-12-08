@@ -120,55 +120,6 @@ import Foundation
         }
     }
 
-    /// The headline regression: the translucent tab bar must be detected as bottom chrome on every
-    /// keyframe. A zero measurement means the bar is baked into the stitch again.
-    @Test func translucentTabBarIsDetectedAsBottomChrome() throws {
-        let images = try fixtureImages()
-        let plan = try BatchStitcher().plan(images, assumingOrder: Array(0..<images.count))
-        let chrome = plan.session.keyframes.map { plan.session.resolvedChrome(for: $0).insets }
-
-        // The bar's top edge sits ~124px above the frame bottom at this fixture's half resolution
-        // (measured against the source frames); allow room for profile-row quantization.
-        #expect(chrome.allSatisfy { $0.bottom > 0 },
-                "translucent tab bar not detected — it will repeat once per keyframe")
-        #expect(chrome.allSatisfy { (100...170).contains($0.bottom) },
-                "bottom chrome \(chrome.map(\.bottom))px should be ≈124px (the tab bar)")
-        // The opaque status bar was always detectable; it must not regress.
-        #expect(chrome.allSatisfy { (80...130).contains($0.top) },
-                "top chrome \(chrome.map(\.top))px should be ≈94px (the status bar)")
-    }
-
-    /// Cropping the *right amount* of chrome, not merely a nonzero amount. Each frame's strip is
-    /// cut at `height - bottomChrome`, so the last row of frame `j` must be the same content as
-    /// frame `j+1`'s row one scroll-step higher. Residual chrome left in the strip makes those two
-    /// rows disagree sharply and shows up as a dark line at every seam in the finished stitch.
-    @Test func chromeCropLeavesNoResidualBarAtSeams() throws {
-        let images = try fixtureImages()
-        let stitcher = BatchStitcher()
-        let plan = try stitcher.plan(images, assumingOrder: Array(0..<images.count))
-        // Refine through the same compositor the app assembles with, so the offsets are the ones
-        // the cut actually uses.
-        let refined = try Compositor(refinementDelta: 16)
-            .refineSeams(plan.session) { images[plan.order[$0.index]] }
-        try #require(refined.count == images.count - 1)
-
-        for (pair, seam) in refined.enumerated() {
-            let bottom = plan.session.resolvedChrome(for: plan.session.keyframes[pair]).insets.bottom
-            let cutRow = images[pair].height - bottom - 1
-            try #require(cutRow > 0, "bottom chrome \(bottom) leaves no content")
-            let sameContentRow = cutRow - seam.provisionalDy
-            guard sameContentRow - Self.probeRows + 1 >= 0 else { continue }
-            let a = try bandMean(images[pair], endingAt: cutRow)
-            let b = try bandMean(images[pair + 1], endingAt: sameContentRow)
-            #expect(abs(a - b) < 0.02, """
-                seam \(pair)-\(pair + 1) cuts through chrome: the \(Self.probeRows) rows ending at \
-                \(cutRow) in frame \(pair) (mean \(a)) should match those ending at \
-                \(sameContentRow) in frame \(pair + 1) (mean \(b)). A large gap means residual bar \
-                pixels are left in the strip.
-                """)
-        }
-    }
-
     /// Rows averaged by the seam probe. More than one, because this fixture is stored at half
     /// resolution: an odd full-res scroll offset lands on a half-pixel here, and at a sharp
     /// horizontal edge that resampling difference alone can exceed the tolerance on a single row.

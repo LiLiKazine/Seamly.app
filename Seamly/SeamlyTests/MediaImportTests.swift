@@ -37,7 +37,7 @@ struct MediaImportTests {
     }
 
     /// Writes `images` as raw keyframes + a base manifest into a fresh session folder, returning
-    /// (store, id, folder). Used to drive resolveGeometry directly.
+    /// (store, id, folder).
     func writeBase(_ images: [CGImage], root: URL) throws -> (SessionStore, UUID, URL) {
         let store = SessionStore(containerURL: root)
         let id = UUID()
@@ -50,66 +50,6 @@ struct MediaImportTests {
         }
         try store.writeManifest(session)
         return (store, id, folder)
-    }
-
-    @Test func inputOrderStrategyTrustsOrderAndDoesNotBadge() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: root) }
-        let imgs = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)  // in scroll order
-        let (store, id, folder) = try writeBase(imgs, root: root)
-        let session = try store.readManifest(for: id)
-        let resolved = try StitchAssembler.resolveGeometry(session, in: folder, strategy: .inputOrder)
-        #expect(resolved.keyframes.map(\.index) == [0, 1, 2])
-        #expect(resolved.segmentBreaks.isEmpty)
-        #expect(resolved.orderAssumed == false)
-    }
-
-    @Test func recoverOrInputOrderBadgesWhenRecoveryCannotChain() throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: root) }
-        // Two non-overlapping halves in pick order: recovery yields 2 segments → fallback + badge.
-        let big = Self.makeSource(width: 120, height: 900)
-        let a = big.cropping(to: CGRect(x: 0, y: 0, width: 120, height: 300))!
-        let b = big.cropping(to: CGRect(x: 0, y: 600, width: 120, height: 300))!
-        let (store, id, folder) = try writeBase([a, b], root: root)
-        let session = try store.readManifest(for: id)
-        let resolved = try StitchAssembler.resolveGeometry(session, in: folder, strategy: .recoverOrInputOrder)
-        #expect(resolved.orderAssumed == true)
-        #expect(resolved.keyframes.map(\.index) == [0, 1])   // kept pick order in the fallback
-    }
-
-    @Test func mediaImporterWritesResolvableSession() async throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: root) }
-        let store = SessionStore(containerURL: root)
-        let imgs = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
-
-        let id = try await MediaImporter.write(images: imgs, into: store, strategy: .inputOrder, source: .video, diag: Self.silentDiagnostics)
-        let session = try store.readManifest(for: id)
-        #expect(session.keyframes.count == 3)
-        #expect(session.status == .complete)
-        #expect(session.segmentBreaks.isEmpty)
-        #expect(session.orderAssumed == false)
-        // The raw files exist and are readable at the manifest's dims.
-        let folder = store.folder(for: id)
-        for kf in session.keyframes {
-            let img = try KeyframeIO.readRaw(from: folder.appendingPathComponent(kf.filename), width: kf.pixelWidth, height: kf.pixelHeight)
-            #expect(img.width == 120)
-        }
-    }
-
-    @Test func mediaImporterRejectsSingleImage() async throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? fm.removeItem(at: root) }
-        let store = SessionStore(containerURL: root)
-        let one = Self.slices(count: 1, width: 120, sliceH: 360, dy: 140)
-        await #expect(throws: MediaImporter.ImportError.self) {
-            try await MediaImporter.write(images: one, into: store, strategy: .recoverOrInputOrder, source: .photos, diag: Self.silentDiagnostics)
-        }
     }
 
     @Test func importPhotosProducesReadyCapture() async throws {

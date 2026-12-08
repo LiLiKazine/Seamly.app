@@ -15,7 +15,7 @@ import Synchronization
 /// - Rust open-for-repair and Rust `applyRepair`, until the Rust request has ended.
 /// - `CaptureModel.delete`.
 /// - Every initial Swift publication, from before its first write through its final frozen
-///   manifest: `MediaImporter.write`, the App Group import, `SourceImportWorkflow`'s publish, and
+///   manifest: `SourceImportWorkflow`'s publish (every import, the App Group's included), and
 ///   the DEBUG seed. These pass `publishing: true`, so `isPublishing(_:)` reports the Stitch as
 ///   not yet repairable from the moment they ask for the gate until they release it.
 ///

@@ -80,49 +80,44 @@ struct RustSourcePlannerTests {
         #expect(retried.seams.map(\.dy) == [240, 240])
     }
 
-    @Test func displayP3KeyframesMatchTheSwiftPlannerAtFullResolution() async throws {
+    /// Display P3 keyframes plan exactly as their sRGB conversions do: the bridge converts by the
+    /// set's colour space before Rust sees a pixel.
+    @Test func displayP3KeyframesPlanAsTheirSRGBEquivalents() async throws {
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("StitchKit/Tests/StitchKitTests/Fixtures/Screenshots3")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let space = try #require(CGColorSpace(name: CGColorSpace.displayP3))
-        var session = StitchSession(createdAt: Date(), status: .complete, deviceScale: 1, orientation: .portrait,
-                                    colorSpaceName: CGColorSpace.displayP3 as String)
-        var inputs: [SourcePlanInput] = []
-        for (index, n) in [1863, 1864, 1865].enumerated() {
+        let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+        var p3Inputs: [SourcePlanInput] = []
+        var sRGBInputs: [SourcePlanInput] = []
+        for n in [1863, 1864, 1865] {
             try autoreleasepool {
-                let fixture = try KeyframeIO.read(from: fixtures.appendingPathComponent("IMG_\(n).PNG"))
-                let w = fixture.width, h = fixture.height
+                let sRGB = try SourcePlanningParityTests.sRGB(decoding: fixtures.appendingPathComponent("IMG_\(n).PNG"))
+                let w = sRGB.width, h = sRGB.height
                 let context = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
-                    bytesPerRow: w * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-                context.draw(fixture, in: CGRect(x: 0, y: 0, width: w, height: h))
-                let p3 = try #require(context.makeImage())
-                let url = folder.appendingPathComponent("\(n).bgra")
-                try KeyframeIO.writeRaw(p3, to: url)
-                session.keyframes.append(Keyframe(filename: url.lastPathComponent, pixelWidth: w, pixelHeight: h, index: index))
-                inputs.append(SourcePlanInput(url: url, pixelWidth: w, pixelHeight: h, colorSpaceName: space.name as String?))
+                    bytesPerRow: w * 4, space: p3, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.draw(sRGB, in: CGRect(x: 0, y: 0, width: w, height: h))
+                let converted = try #require(context.makeImage())
+                let p3URL = folder.appendingPathComponent("\(n)-p3.bgra")
+                let sRGBURL = folder.appendingPathComponent("\(n)-srgb.bgra")
+                try KeyframeIO.writeRaw(converted, to: p3URL)
+                try KeyframeIO.writeRaw(sRGB, to: sRGBURL)
+                p3Inputs.append(SourcePlanInput(url: p3URL, pixelWidth: w, pixelHeight: h, colorSpaceName: p3.name as String?))
+                sRGBInputs.append(SourcePlanInput(url: sRGBURL, pixelWidth: w, pixelHeight: h,
+                                                  colorSpaceName: CGColorSpace.sRGB as String))
             }
         }
-        let resolved = try StitchAssembler.resolveGeometry(session, in: folder, strategy: .recoverOrInputOrder)
-        let oracle = try StitchAssembler.freezeGeometry(resolved, in: folder)
-        let plan = try await RustSourcePlanner().planSource(inputs, strategy: .anyChain)
-        #expect(plan.orderedInputIndices.map { inputs[$0].url.lastPathComponent } == oracle.keyframes.map(\.filename))
-        #expect(plan.orderAssumed == oracle.orderAssumed)
-        #expect(plan.seams.map(\.dy) == oracle.seams.map(\.provisionalDy))
-        #expect(plan.seams.map(\.dx) == oracle.seams.map(\.provisionalDx))
-        #expect(plan.seams.map(\.isLowConfidence) == oracle.seams.map(\.isLowConfidence))
-        for (rust, swift) in zip(plan.seams, oracle.seams) {
-            #expect(abs(rust.confidence - swift.confidence) < 0.00001)
-        }
-        #expect(plan.automaticBars.count == 3)
-        for bars in plan.automaticBars {
-            let id = session.keyframes[bars.inputIndex].id
-            let measurement = try #require(oracle.keyframeChrome.first { $0.keyframeID == id }?.automatic)
-            #expect(ChromeInsets(top: bars.top, bottom: bars.bottom) == measurement.insets)
-            #expect(abs(bars.topConfidence - measurement.topConfidence) < 0.00001)
-            #expect(abs(bars.bottomConfidence - measurement.bottomConfidence) < 0.00001)
-        }
+        let fromP3 = try await RustSourcePlanner().planSource(p3Inputs, strategy: .anyChain)
+        let fromSRGB = try await RustSourcePlanner().planSource(sRGBInputs, strategy: .anyChain)
+        #expect(fromP3.orderedInputIndices == [0, 1, 2])
+        #expect(fromP3.orderedInputIndices == fromSRGB.orderedInputIndices)
+        #expect(fromP3.orderAssumed == fromSRGB.orderAssumed)
+        #expect(fromP3.seams.map(\.dy) == fromSRGB.seams.map(\.dy))
+        #expect(fromP3.seams.map(\.dx) == fromSRGB.seams.map(\.dx))
+        #expect(fromP3.seams.map(\.isLowConfidence) == fromSRGB.seams.map(\.isLowConfidence))
+        #expect(fromP3.automaticBars.map { [$0.inputIndex, $0.top, $0.bottom] }
+                == fromSRGB.automaticBars.map { [$0.inputIndex, $0.top, $0.bottom] })
     }
 
 }

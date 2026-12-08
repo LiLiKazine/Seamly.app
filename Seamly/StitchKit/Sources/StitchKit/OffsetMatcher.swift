@@ -152,7 +152,7 @@ public struct OffsetMatcher: Sendable {
         // | `Screenshots4` 1872→1873 | 409 | 93 | 116 | rejected, ceiling 348 |
         // | `Screenshots3` 1864→1865 | 416 | 77 |  97 | rejected, ceiling 290 |
         //
-        // Each rejection then *won*: `BatchStitcher.downwardMatch` keeps whichever variant is more
+        // Each rejection then *won*: the then-planner's `downwardMatch` kept whichever variant is more
         // confident, masking usually scores better, so the masked match's best surviving offset
         // overrode a plain match that had the true one.
         //

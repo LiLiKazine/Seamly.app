@@ -5,7 +5,7 @@ import Foundation
 
 /// The video capture tier — highest fidelity. A trimmed real screen recording is decoded through
 /// the exact on-device path (`AVAssetReader` → `PixelBufferImage` → `ScrollCaptureDriver`) and the
-/// committed keyframes are re-stitched with `BatchStitcher`. Ground truth is fuzzy, so numeric
+/// committed keyframes are planned by the Rust planner. Ground truth is fuzzy, so numeric
 /// assertions are tolerant; the structural ones (0 decode failures, non-empty, sane overlap band,
 /// monotonic order, and — since 2026-08-08 — a single continuous segment) are hard gates.
 ///
@@ -58,39 +58,6 @@ import Foundation
             let overlap = Double(n - min(max(0, m.dy), n)) / Double(n)
             #expect(overlap > 0.35 && overlap < 0.65, "video overlap[\(i)] = \(overlap) outside sane band")
         }
-    }
-
-    @Test func batchStitcherRecoversMonotonicOrder() async throws {
-        var driver = ScrollCaptureDriver()
-        let r = try await VideoKeyframeSource.decodeCommittedKeyframes(url: try fixtureURL(), driver: &driver)
-        let plan = try BatchStitcher().plan(r.keyframes.map { $0.image })
-        // A single forward scroll: recovered order is the capture order. Segment breaks occur on
-        // current code — an assembly-side BatchStitcher limitation deferred to a follow-up (see
-        // docs/logs/2026-07-23-01-batch-stitcher-direction-on-image-heavy-content.md). NOT the
-        // originally-planned edgeConfidence-threshold fix, which a measurement pass disproved. The
-        // withKnownIssue block below tracks the intended end-state.
-        #expect(plan.order == Array(0..<r.keyframes.count), "expected monotonic scroll order, got \(plan.order)")
-
-        // A single continuous downward scroll re-stitches into ONE segment. This was
-        // `withKnownIssue` across three fix cycles — breaks [2, 3], then [3] — and is now a hard
-        // assertion. It is the last acceptance criterion of issue #2.
-        //
-        // Pair 2-3 was recovered in 2026-07-25-07: its real downward edge (dy=344) was losing the
-        // direction tie-break to a spurious dy=1 reverse match that scored higher on *confidence*
-        // while fitting far worse, so direction is now settled on fit.
-        //
-        // Pair 3-4 was blamed on the fixture. Keyframe 4 read as a trailing `finish()` commit that
-        // barely overlapped its predecessor — edge confidence 0.047, fitting 0.953 as well as its
-        // own reverse — and the recorded diagnosis was "needs the fixture re-trimmed, not another
-        // threshold." Half right: it was not a threshold, but the fixture was not at fault either.
-        // The masked overlap floor was rejecting large offsets outright (`docs/logs/2026-08-08-02`),
-        // which both moved where the selector committed and left that pair unmeasurable. With it
-        // corrected, this same clip banks 5 keyframes whose weakest seam scores 0.732, and the
-        // supposedly unmatchable pair 3-4 measures dy=1268 px at **0.945**.
-        #expect(plan.session.segmentBreaks.isEmpty,
-                "real single scroll should re-stitch into one continuous segment, got breaks \(plan.session.segmentBreaks.map { $0.afterKeyframeIndex })")
-        #expect(plan.session.seams.count == r.keyframes.count - 1,
-                "expected \(r.keyframes.count - 1) seams for one segment, got \(plan.session.seams.count)")
     }
 
     /// Re-validation gate: at the production sampling cadence (30 fps by timestamp) the driver must

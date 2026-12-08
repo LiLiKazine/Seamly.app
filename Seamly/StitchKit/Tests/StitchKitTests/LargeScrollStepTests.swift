@@ -71,35 +71,6 @@ import Foundation
 
     // MARK: - The matcher, pair by pair
 
-    /// The measurement underneath everything else: for each consecutive pair, the offset
-    /// `BatchStitcher` will actually use must be the one the raw pixels say it is.
-    ///
-    /// Asserted per pair rather than through `plan`, because a plan-level assertion cannot
-    /// distinguish "the matcher found the offset" from "the ordering happened to route around a
-    /// bad one".
-    ///
-    /// The tolerance is `Self.rowTolerance` — two profile rows at this geometry. A provisional
-    /// offset is quantized to profile rows (`rowScale` ≈ 4.5 px), and `Compositor` refines it to
-    /// pixel-exactness within a ±16 px window, so this asserts the matcher landed in the right
-    /// valley rather than pinning a pixel count the refinement pass owns.
-    @Test(arguments: fixtures)
-    func everyConsecutivePairMeasuresItsTrueOffset(_ fixture: Fixture) throws {
-        let images = try load(fixture)
-        let profiler = VerticalProfile()
-        let profiles = images.map { profiler.profile($0) }
-        let stitcher = BatchStitcher()
-
-        var measured: [Int] = []
-        for i in 0..<(profiles.count - 1) {
-            let m = stitcher.downwardMatch(profiles[i], profiles[i + 1])
-            measured.append(Int((Double(m.dy) * profiles[i].rowScale).rounded()))
-        }
-        for (i, expected) in fixture.trueDy.enumerated() {
-            let detail = "\(fixture.directory) pair \(i): measured \(measured[i])px, true \(expected)px (all measured: \(measured))"
-            #expect(abs(measured[i] - expected) <= Self.rowTolerance, "\(detail)")
-        }
-    }
-
     /// A masked match must be admissible wherever a plain one is. Masking decides how an offset is
     /// *scored*; it must not decide which offsets can be *considered*, or the mask silently caps
     /// the largest scroll the matcher can see — which is the whole defect this suite exists for.
@@ -125,88 +96,7 @@ import Foundation
 
     // MARK: - Order and segmentation
 
-    /// A single continuous downward scroll must recover as one segment in filename order, however
-    /// far each swipe went.
-    @Test(arguments: fixtures)
-    func aLargeStepScrollStaysOneSegmentInOrder(_ fixture: Fixture) throws {
-        let images = try load(fixture)
-        let plan = try BatchStitcher().plan(images)
-
-        #expect(plan.order == Array(0..<images.count),
-                "\(fixture.directory): recovered \(plan.order.map { fixture.names[$0] })")
-        #expect(plan.session.segmentBreaks.isEmpty,
-                "\(fixture.directory): split at \(plan.session.segmentBreaks.map(\.afterKeyframeIndex))")
-        let seamDy = plan.session.seams.map(\.provisionalDy)
-        for (i, expected) in fixture.trueDy.enumerated() where i < seamDy.count {
-            #expect(abs(seamDy[i] - expected) <= Self.rowTolerance,
-                    "\(fixture.directory) seam \(i): \(seamDy[i])px, true \(expected)px")
-        }
-    }
-
     // MARK: - Chrome
-
-    /// Chrome is measured against the raw-pixel ground truth, allowing `sourcePixels`' deliberate
-    /// outward rounding of one profile row (~4.5 px) — cropping a little extra bar is harmless,
-    /// cropping content is not.
-    @Test(arguments: [screenshots4])
-    func chromeMatchesTheRawPixelGroundTruth(_ fixture: Fixture) throws {
-        let plan = try BatchStitcher().plan(try load(fixture))
-        let records = Dictionary(uniqueKeysWithValues: plan.session.keyframeChrome.map { ($0.keyframeID, $0) })
-        let automatic = try plan.session.keyframes.map { keyframe -> ChromeMeasurement in
-            try #require(records[keyframe.id]?.automatic,
-                         "\(fixture.directory): missing automatic chrome for keyframe \(keyframe.index)")
-        }
-        #expect(Set(records.keys) == Set(plan.session.keyframes.map(\.id)),
-                "\(fixture.directory): automatic chrome must be keyed by planned keyframe UUIDs")
-        #expect(automatic.map(\.insets.top).allSatisfy { (fixture.topChrome...(fixture.topChrome + 16)).contains($0) },
-                "\(fixture.directory): per-keyframe tops \(automatic.map(\.insets.top))px, expected ~\(fixture.topChrome)px")
-        #expect(automatic.map(\.insets.bottom).allSatisfy { (fixture.bottomChrome...(fixture.bottomChrome + 16)).contains($0) },
-                "\(fixture.directory): per-keyframe bottoms \(automatic.map(\.insets.bottom))px, expected ~\(fixture.bottomChrome)px")
-    }
-
-    /// `Screenshots3` is a single continuous scroll, but Chrome's bottom UI changes shape after
-    /// the first frame: `IMG_1863` has the expanded toolbar (~431 source px in the 640-row
-    /// profile), while `IMG_1864`...`IMG_1867` have the collapsed toolbar (~166 px). A
-    /// segment-level band has to intersect those states and therefore cannot describe both.
-    ///
-    /// Per-keyframe automatic chrome is keyed by each planned `Keyframe.id`, never by input
-    /// filename or source index, and must preserve the same order, segmentation, and dy values
-    /// asserted above.
-    @Test func screenshots3RecordsPerKeyframeChromeForTheCollapsingBottomBar() throws {
-        let frames = try load(Self.screenshots3)
-        let plan = try BatchStitcher().plan(frames)
-
-        #expect(plan.order == Array(0..<frames.count),
-                "Screenshots3: recovered \(plan.order.map { Self.screenshots3.names[$0] })")
-        #expect(plan.session.segmentBreaks.isEmpty,
-                "Screenshots3: split at \(plan.session.segmentBreaks.map(\.afterKeyframeIndex))")
-        for (i, expected) in Self.screenshots3.trueDy.enumerated() {
-            #expect(abs(plan.session.seams[i].provisionalDy - expected) <= Self.rowTolerance,
-                    "Screenshots3 seam \(i): \(plan.session.seams[i].provisionalDy)px, true \(expected)px")
-        }
-
-        let records = Dictionary(uniqueKeysWithValues: plan.session.keyframeChrome.map { ($0.keyframeID, $0) })
-        #expect(records.count == plan.session.keyframes.count,
-                "expected one chrome record per keyframe, got \(records.count)")
-        #expect(Set(records.keys) == Set(plan.session.keyframes.map(\.id)),
-                "automatic chrome must be keyed by planned keyframe UUIDs")
-
-        let automatic = try plan.session.keyframes.map { keyframe -> ChromeMeasurement in
-            try #require(records[keyframe.id]?.automatic,
-                         "missing automatic chrome for ordered keyframe \(keyframe.index)")
-        }
-        let tops = automatic.map(\.insets.top)
-        let bottoms = automatic.map(\.insets.bottom)
-
-        #expect(tops.allSatisfy { (180...210).contains($0) },
-                "Screenshots3 tops \(tops) should stay around the ~193px status/header chrome")
-        #expect((400...455).contains(bottoms[0]),
-                "Screenshots3 first bottom \(bottoms[0]) should include the expanded toolbar (~431px)")
-        #expect(bottoms.dropFirst().allSatisfy { (145...190).contains($0) },
-                "Screenshots3 later bottoms \(bottoms) should collapse to the compact toolbar (~166px)")
-        #expect(bottoms[0] - (bottoms.dropFirst().max() ?? 0) >= 200,
-                "Screenshots3 first bottom \(bottoms[0]) should be substantially larger than later bottoms \(Array(bottoms.dropFirst()))")
-    }
 
     /// How many times a reference row from `frames[0]` at `sourceRow` survives into `image`.
     /// The technique `DynamicChromeTests` uses, factored out because the two tests below need
@@ -227,66 +117,4 @@ import Foundation
         return runs
     }
 
-    /// The visible consequence for a set whose bars *are* uniform: the toolbar is cropped from
-    /// every strip and survives exactly once, at the bottom.
-    ///
-    /// The counter-check is what keeps this honest — a green "appears once" proves nothing unless
-    /// the same probe can be shown to count the duplicates when the band is zeroed.
-    @Test func theBottomBarSurvivesExactlyOnceOnScreenshots4() throws {
-        let frames = try load(Self.screenshots4)
-        let plan = try BatchStitcher().plan(frames)
-        let compositor = Compositor(refinementDelta: 16)
-        let source = { (kf: Keyframe) in frames[plan.order[kf.index]] }
-
-        let stitched = try compositor.composite(plan.session, images: source)
-        let count = barOccurrences(of: 2700, from: frames, in: stitched)
-        #expect(count == 1, "the toolbar appears \(count)x in the \(stitched.width)x\(stitched.height) stitch")
-
-        var unchromed = plan.session
-        unchromed.keyframeChrome = unchromed.keyframeChrome.map { KeyframeChrome(keyframeID: $0.keyframeID) }
-        let uncropped = try compositor.composite(unchromed, images: source)
-        let uncroppedCount = barOccurrences(of: 2700, from: frames, in: uncropped)
-        #expect(uncroppedCount == frames.count,
-                "with the band zeroed the toolbar should repeat once per keyframe, got \(uncroppedCount); if it does not, the check above cannot see duplicates at all")
-    }
-
-    /// A bar that changes size during a capture is cropped using the owning frame's measurement.
-    ///
-    /// `IMG_1863` carries Chrome's full bottom toolbar (omnibox plus the button row); by `IMG_1864`
-    /// it has collapsed to the bare URL pill and stays collapsed. The first keyframe's larger bottom
-    /// inset must remove the expanded toolbar while later keyframes use their compact inset.
-    ///
-    /// Note the shape of this defect: the bar is not *repeated*, it appears exactly once, so the
-    /// occurrence-counting check above reports `1` for both the broken and the correct output and
-    /// cannot see it. That is why this is a separate test with a different question.
-    ///
-    @Test func aBarThatCollapsesMidCaptureIsRemovedFromThePage() throws {
-        let frames = try load(Self.screenshots3)
-        let plan = try BatchStitcher().plan(frames)
-        let compositor = Compositor(refinementDelta: 16)
-        let stitched = try compositor.composite(plan.session) { frames[plan.order[$0.index]] }
-
-        // Row 2700 sits in IMG_1863's button row, which no other frame has.
-        let count = barOccurrences(of: 2700, from: frames, in: stitched)
-        #expect(count == 0,
-                "IMG_1863's expanded toolbar appears \(count)x in the \(stitched.width)x\(stitched.height) stitch; it is chrome and content continues below it")
-    }
-
-    /// A segment break is an evidence boundary: a singleton still owns a chrome record, but no
-    /// measurement is borrowed from unrelated frames across the break.
-    @Test(arguments: fixtures)
-    func singletonSegmentsRemainExplicitlyUnmeasured(_ fixture: Fixture) throws {
-        let images = try load(fixture)
-        // Force the pathological shape directly rather than waiting for a fixture to break: put the
-        // bottom frame first, where nothing above it can overlap, so it lands alone in segment 0
-        // while the rest stay a normal multi-frame segment that does measure a band.
-        let order = [images.count - 1] + Array(0..<(images.count - 1))
-        let plan = try BatchStitcher().plan(images, assumingOrder: order)
-        try #require(!plan.session.segmentBreaks.isEmpty,
-                     "\(fixture.directory): expected this order to segment")
-        let first = try #require(plan.session.keyframes.first)
-        let record = try #require(plan.session.keyframeChrome.first { $0.keyframeID == first.id })
-        #expect(record.automatic == nil)
-        #expect(plan.session.resolvedChrome(for: first).isUnlocked)
-    }
 }

@@ -364,3 +364,198 @@ fn chain_rescue_is_consistent_across_the_twenty_frame_limit() {
         (0..21).collect::<Vec<u32>>()
     );
 }
+
+// Real fixture sets, pinned to what the retired Swift `BatchStitcher` + `freezeGeometry` produced
+// (Rust matched it exactly on every set below). Video recordings are pinned in the app's
+// `SourcePlanningParityTests`, since decoding one needs AVFoundation and the keyframe selector.
+
+#[cfg(target_os = "macos")]
+fn plan_fixture(
+    folder: &str,
+    prefix: &str,
+    strategy: OrderStrategy,
+) -> Result<FrozenPlan, PlanError> {
+    let set = support::fixture_set(folder, prefix);
+    let views: Vec<_> = set
+        .iter()
+        .map(|f| FrameView::new(&f.bgra, f.width, f.height, f.width as usize * 4).unwrap())
+        .collect();
+    plan_source(&views, strategy)
+}
+
+/// Seams as `(dy, confidence, is_low_confidence)` (every `dx` is 0) and bars as
+/// `(input, top, bottom, top_confidence, bottom_confidence)`.
+#[cfg(target_os = "macos")]
+fn assert_chain(
+    plan: &FrozenPlan,
+    order: &[u32],
+    seams: &[(i32, f64, bool)],
+    bars: &[(u32, u32, u32, f64, f64)],
+) {
+    assert_eq!(plan.ordered_input_indices, order);
+    assert!(!plan.order_assumed);
+    assert_eq!(plan.seams.len(), seams.len());
+    for (i, (seam, &(dy, confidence, low))) in plan.seams.iter().zip(seams).enumerate() {
+        assert_eq!(
+            (seam.from_index, seam.dx, seam.dy, seam.is_low_confidence),
+            (i as u32, 0, dy, low)
+        );
+        assert!(
+            (seam.confidence - confidence).abs() < 1e-5,
+            "seam {i} confidence {}",
+            seam.confidence
+        );
+    }
+    let mut actual: Vec<_> = plan.automatic_bars.iter().collect();
+    actual.sort_by_key(|b| b.input_index);
+    assert_eq!(actual.len(), bars.len());
+    for (bar, &(input, top, bottom, tc, bc)) in actual.iter().zip(bars) {
+        assert_eq!((bar.input_index, bar.top, bar.bottom), (input, top, bottom));
+        assert!(
+            (bar.top_confidence - tc).abs() < 1e-6 && (bar.bottom_confidence - bc).abs() < 1e-6
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded Example fixtures and macOS Swift"]
+fn example_recovers_scroll_order_from_shuffled_filenames() {
+    let plan = plan_fixture("Example", "", OrderStrategy::AnyChain).unwrap();
+    assert_chain(
+        &plan,
+        &[2, 0, 1],
+        &[(1398, 0.92605999, false), (1714, 0.87435232, false)],
+        &[
+            (0, 242, 238, 0.75, 0.75),
+            (1, 242, 238, 0.75, 0.75),
+            (2, 242, 238, 0.75, 0.99681529),
+        ],
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded Screenshots fixtures and macOS Swift"]
+fn screenshots_chain_in_picker_order() {
+    let plan = plan_fixture("Screenshots", "", OrderStrategy::AnyChain).unwrap();
+    assert_chain(
+        &plan,
+        &[0, 1, 2, 3, 4, 5],
+        &[
+            (1325, 0.77697210, false),
+            (1636, 0.94819645, false),
+            (1418, 0.73883343, false),
+            (1534, 0.90333323, false),
+            (1535, 0.82159024, false),
+        ],
+        &[
+            (0, 242, 238, 0.75, 0.97291275),
+            (1, 242, 238, 0.75, 0.97291275),
+            (2, 242, 238, 0.75, 0.97972973),
+            (3, 242, 238, 0.75, 0.97811468),
+            (4, 242, 238, 0.75, 0.97291275),
+            (5, 242, 238, 0.75, 0.97291275),
+        ],
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded Screenshots2 fixtures and macOS Swift"]
+fn screenshots_with_a_live_clock_in_the_bar_chain() {
+    let plan = plan_fixture("Screenshots2", "", OrderStrategy::AnyChain).unwrap();
+    assert_chain(
+        &plan,
+        &[0, 1, 2, 3, 4],
+        &[
+            (1427, 0.81954978, false),
+            (932, 0.97049749, false),
+            (1530, 0.74769044, false),
+            (1414, 0.64723325, false),
+        ],
+        &[
+            (0, 377, 238, 0.75, 0.99800205),
+            (1, 377, 238, 0.75, 0.99831650),
+            (2, 377, 238, 0.75, 1.0),
+            (3, 377, 238, 0.99056604, 0.99800205),
+            (4, 377, 238, 0.75, 0.99800205),
+        ],
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded Screenshots4 fixtures and macOS Swift"]
+fn very_large_scroll_steps_still_chain() {
+    let plan = plan_fixture("Screenshots4", "", OrderStrategy::AnyChain).unwrap();
+    assert_chain(
+        &plan,
+        &[0, 1, 2, 3, 4],
+        &[
+            (1666, 0.88440782, false),
+            (2151, 0.61279798, false),
+            (1835, 0.75293881, false),
+            (1543, 0.87114836, false),
+        ],
+        &[
+            (0, 377, 238, 0.98574074, 0.99166667),
+            (1, 377, 238, 0.99, 0.98825758),
+            (2, 377, 238, 0.98574074, 0.98825758),
+            (3, 377, 238, 0.98574074, 0.98825758),
+            (4, 377, 238, 0.98574074, 0.98825758),
+        ],
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded RealDevice fixtures and macOS Swift"]
+fn youtube_broadcast_keyframes_chain_in_capture_order() {
+    let plan = plan_fixture("RealDevice", "youtube", OrderStrategy::RecoverOrInputOrder).unwrap();
+    assert_chain(
+        &plan,
+        &[0, 1, 2, 3, 4, 5],
+        &[
+            (744, 0.93400797, false),
+            (717, 0.93938221, false),
+            (726, 0.94171716, false),
+            (755, 0.85762067, false),
+            (721, 0.77685042, false),
+        ],
+        &[
+            (0, 97, 126, 0.75, 0.97683694),
+            (1, 97, 126, 0.75, 0.97683694),
+            (2, 97, 126, 0.75, 0.97683694),
+            (3, 97, 126, 0.75, 0.97683694),
+            (4, 97, 126, 0.96844660, 0.99431818),
+            (5, 97, 126, 0.75, 0.97683694),
+        ],
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded RealDevice fixtures and macOS Swift"]
+fn wechat_broadcast_keyframes_are_not_one_chain() {
+    assert_eq!(
+        plan_fixture("RealDevice", "wechat", OrderStrategy::RecoverOrInputOrder).unwrap_err(),
+        PlanError::DisconnectedSet
+    );
+}
+
+/// KNOWN ISSUE, ported from `RealDeviceStitchTests.cleanDownwardScrollStitchesIntoOneSegment`:
+/// a clean downward scroll should plan as one chain, but these are the committed keyframes of a
+/// *broken* capture with fast-flick gaps (kf00→01 ≈ 1165 px), so the set is disconnected. The
+/// assertion is unchanged; it fails until a dense live-frame oracle replaces these fixtures.
+/// docs/logs/2026-07-05-03-real-frame-orientation-and-signal-fix.md — do not relax it. If it
+/// passes legitimately, remove `should_panic` and say so.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires the downloaded RealDevice fixtures and macOS Swift"]
+#[should_panic(expected = "one continuous chain")]
+fn baidu_clean_downward_scroll_plans_as_one_chain() {
+    let plan = plan_fixture("RealDevice", "baidu", OrderStrategy::RecoverOrInputOrder)
+        .expect("one continuous chain");
+    assert!(plan.seams.len() >= 2);
+}

@@ -203,12 +203,6 @@ private func evenlyDividedProfiles(firstDy: Int = 15, secondDy: Int = 5) -> (Fra
         #expect(m.confidence < 0.3, "a 50/50 spatial vote reported confidence \(m.confidence) at dy=\(m.dy)")
     }
 
-    @Test func batchStitcherUsesTileConsensusForOfflineGeometry() {
-        let (a, b) = locallyCorruptedProfiles()
-        let m = BatchStitcher().downwardMatch(a, b)
-        #expect(m.dy == 15)
-    }
-
     // MARK: - Row mask (chrome exclusion) — Gap 1
 
     /// Build a framed profile: `chrome` static rows at top+bottom (high variance, so they

@@ -34,31 +34,6 @@ import Foundation
                      "missing video fixture \(name)")
     }
 
-    /// Both cadences: the app imports at 30 fps (`LibraryModel.importVideo`), while the test tier
-    /// has historically decoded full-rate. A capture that only survives one of them is not fixed.
-    @Test(arguments: [nil, 30.0] as [Double?], clips)
-    func aHandheldRecordingBecomesALongScreenshot(_ targetFPS: Double?, _ clip: String) async throws {
-        var driver = ScrollCaptureDriver()
-        let r = try await VideoKeyframeSource.decodeCommittedKeyframes(url: try fixtureURL(clip), driver: &driver, targetFPS: targetFPS)
-
-        #expect(r.decodeFailures == 0, "real BGRA decode path must handle every HEVC frame")
-        try #require(r.keyframes.count >= 4,
-                     "\(clip): a multi-second scroll should bank several keyframes, got \(r.keyframes.count)")
-        #expect(r.keyframes.map(\.metadata.index) == Array(0..<r.keyframes.count))
-
-        let images = r.keyframes.map(\.image)
-        let plan = try BatchStitcher().plan(images)
-        #expect(plan.order == Array(0..<images.count),
-                "\(clip): a single downward scroll must recover as capture order, got \(plan.order)")
-        #expect(plan.session.segmentBreaks.isEmpty,
-                "\(clip): one continuous scroll must stay one segment, got breaks \(plan.session.segmentBreaks.map(\.afterKeyframeIndex))")
-
-        let stitched = try BatchStitcher().stitch(images)
-        #expect(stitched.width == images[0].width)
-        #expect(stitched.height > images[0].height,
-                "\(clip): a long screenshot must be taller than one frame, got \(stitched.height) vs \(images[0].height)")
-    }
-
     /// `KMZK1521.MP4` at the cadence the app actually imports at.
     ///
     /// Its job is to guard the **selector**, which `DSNN4777` cannot do alone. The masked overlap
@@ -78,24 +53,7 @@ import Foundation
         #expect(r.decodeFailures == 0)
         #expect(r.keyframes.count >= 6,
                 "8.5s of steady scroll banked only \(r.keyframes.count) keyframes; the selector is losing the scroll")
-
-        let images = r.keyframes.map(\.image)
-        let plan = try BatchStitcher().plan(images)
-        #expect(plan.order == Array(0..<images.count), "recovered \(plan.order)")
-        #expect(plan.session.segmentBreaks.isEmpty,
-                "one continuous scroll must stay one segment, got breaks \(plan.session.segmentBreaks.map(\.afterKeyframeIndex))")
-        #expect(plan.session.seams.allSatisfy { !$0.isLowConfidence },
-                "confidences \(plan.session.seams.map(\.confidence))")
-
-        #expect(plan.session.keyframeChrome.count == plan.session.keyframes.count)
-        for keyframe in plan.session.keyframes {
-            let chrome = plan.session.resolvedChrome(for: keyframe)
-            #expect(chrome.insets.top > 0, "frame \(keyframe.index) has no top chrome")
-        }
-
-        let stitched = try BatchStitcher().stitch(images)
-        #expect(stitched.height > images[0].height * 3,
-                "6 keyframes of a continuous scroll should be several screens tall, got \(stitched.height)")
+        // That they then plan as one chain is pinned in the app's `SourcePlanningParityTests`.
     }
 
     /// Consecutive keyframes must actually overlap — the capture-side contract the assembler
