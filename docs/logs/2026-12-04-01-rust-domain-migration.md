@@ -41,6 +41,7 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 - A disconnected Photos selection remained retryable in the Library after relaunch on iOS 26.5. A connected selection of three full-resolution screenshots produced a visible Stitch. Workflow tests also cover interruption after save, a retry after save failure, and concurrent saves from two windows.
 - A Library retry sends its result to the source screen that initiated it. Leaving that screen cancels presentation. The Stitch stays saved if its manifest was already published.
 - Converting a toolbar estimate from sampled rows to pixels can add padding that makes it exceed the permitted frame area. The planner omits that estimate when its fallback also exceeds the limit, so the connected Stitch can be saved.
+- Xcode Cloud's first archive after the Photos milestone failed to resolve packages: `stitch-bridge/dist/apple` is generated and gitignored, and the build image has no Rust. `Seamly/ci_scripts/ci_post_clone.sh` now installs a minimal toolchain with rustup and runs `scripts/build-rust-apple.sh` before resolution. Checked by running it with empty `CARGO_HOME`/`RUSTUP_HOME`, a system-only `PATH` and no `dist/`, followed by an unsigned Release `generic/platform=iOS` build, which succeeded. The cost is a cold `boltffi_cli` install and a three-target release build on every CI run.
 
 ## Commits
 
@@ -49,3 +50,4 @@ Photos import lets the team verify geometry against existing Swift behavior whil
 | `ab64dec` | Document the migration and Photos milestone. |
 | `1422684` | Implement and verify the portable planner. |
 | `feat(photos): route imports through the Rust planner` | Connect the typed bridge, durable source storage, and Library retry. |
+| `ci(xcode-cloud): generate the Rust binding package after clone` | Install Rust and run `build-rust-apple.sh` in an Xcode Cloud post-clone script. |
