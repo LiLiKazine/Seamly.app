@@ -64,6 +64,14 @@ class ForwardingStitchService: StitchServicing, @unchecked Sendable {
     func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
         try await real.applyRepair(id: id, revision: revision, batch: batch)
     }
+
+    func exportPNG(id: UUID, to url: URL) async throws {
+        try await real.exportPNG(id: id, to: url)
+    }
+
+    func exportPDF(id: UUID, to url: URL) async throws -> Int {
+        try await real.exportPDF(id: id, to: url)
+    }
 }
 
 /// While `holdStitchSource()` is on, the next `stitchSource` suspends at `checkpoint` before it

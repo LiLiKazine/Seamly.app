@@ -32,6 +32,14 @@ nonisolated protocol StitchServicing: Sendable {
     /// save was stopped before the manifest was replaced. A save that completed is returned even
     /// if the calling task was cancelled meanwhile; whether to present it is the caller's call.
     func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch
+
+    /// Writes the saved Stitch to `url` as a PNG tagged with its own colour profile. A failure
+    /// leaves no file.
+    func exportPNG(id: UUID, to url: URL) async throws
+
+    /// Writes the saved Stitch to `url` as a PDF of pages at most 14 400 points tall and returns
+    /// the page count. A failure leaves no file.
+    func exportPDF(id: UUID, to url: URL) async throws -> Int
 }
 
 nonisolated enum LibraryItemID: Sendable, Hashable, CustomStringConvertible {
@@ -157,6 +165,8 @@ nonisolated enum StitchServiceError: Error, Equatable, Sendable {
     case writeFailed(detail: String)
     /// The set, or the Stitch it becomes, is already saved.
     case alreadyExists
+    /// The Stitch could not be drawn or its file written. No file is left.
+    case renderFailed(detail: String)
     case unexpected(detail: String)
 }
 
@@ -280,6 +290,19 @@ nonisolated struct RustStitchService: StitchServicing {
         return try Self.opened(snapshot)
     }
 
+    @concurrent
+    func exportPNG(id: UUID, to url: URL) async throws {
+        try Task.checkCancellation()
+        try await perform { try await $0.exportPng(id: id.uuidString, to: url.path) }
+    }
+
+    @concurrent
+    func exportPDF(id: UUID, to url: URL) async throws -> Int {
+        try Task.checkCancellation()
+        let pages = try await perform { try await $0.exportPdf(id: id.uuidString, to: url.path) }
+        return Int(pages)
+    }
+
     /// Runs one generated await on its own request, forwarding Swift cancellation to Rust.
     private func perform<Value: Sendable>(
         _ operation: @escaping @concurrent @Sendable (StitchStoreRequest) async throws -> Value
@@ -328,6 +351,7 @@ nonisolated struct RustStitchService: StitchServicing {
         case .invalidRepair(let detail): StitchServiceError.invalidRepair(detail: detail)
         case .writeFailed(let detail): StitchServiceError.writeFailed(detail: detail)
         case .alreadyExists: StitchServiceError.alreadyExists
+        case .renderFailed(let detail): StitchServiceError.renderFailed(detail: detail)
         case .planning(let failure):
             switch failure {
             case .insufficientInput: SourcePlanningError.insufficientInput

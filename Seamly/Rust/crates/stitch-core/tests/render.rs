@@ -302,3 +302,106 @@ fn every_failure_is_its_own_error() {
         Err(RenderError::FrameSize { .. })
     ));
 }
+
+fn temp_path(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "stitch-render-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name)
+}
+
+/// Stands in for an embedded profile: the writer copies the bytes and never interprets them.
+const ICC: &[u8] = b"not really an ICC profile, but carried byte for byte";
+
+#[test]
+fn png_carries_the_icc_profile() {
+    let saved = stitch(
+        vec![
+            keyframe(0, 7, 300),
+            keyframe(1, 7, 300),
+            keyframe(2, 7, 300),
+        ],
+        &[170, 210],
+    );
+    let frames = TaggedFrames::new(&saved);
+    let layout = stitch_core::render::layout(&saved).unwrap();
+    let path = temp_path("stitch.png");
+
+    stitch_core::export::write_png(&layout, &frames, ICC, &path).unwrap();
+
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().icc_profile.as_deref(), Some(ICC));
+    assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+    assert_eq!(
+        (reader.info().width, reader.info().height),
+        (layout.width, layout.height)
+    );
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgba).unwrap();
+    let bgra = render_all(&layout, &frames).pixels;
+    let swizzled: Vec<u8> = bgra
+        .chunks(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    assert_eq!(rgba, swizzled, "every pixel, unconverted");
+
+    assert!(matches!(
+        stitch_core::export::write_png(&layout, &frames, &[], &path),
+        Err(RenderError::MissingProfile)
+    ));
+}
+
+#[test]
+fn pdf_pages_split_at_14400() {
+    assert_eq!(stitch_core::export::PDF_PAGE_HEIGHT_LIMIT, 14_400);
+    // 1000 + 3200 + 8 * 3100 = 29 000 rows (frame 1 cannot start above its top): two full
+    // pages and a 200-row third.
+    let frames: Vec<Keyframe> = (0..10).map(|n| keyframe(n, 3, 3200)).collect();
+    let mut saved = stitch(frames, &[3100; 9]);
+    saved.keyframes[0].pixel_height = 1000;
+    let source = TaggedFrames::new(&saved);
+    let layout = stitch_core::render::layout(&saved).unwrap();
+    assert_eq!(layout.height, 29_000);
+    let path = temp_path("stitch.pdf");
+
+    let pages = stitch_core::export::write_pdf(
+        &layout,
+        &source,
+        ICC,
+        &path,
+        stitch_core::export::PDF_PAGE_HEIGHT_LIMIT,
+    )
+    .unwrap();
+
+    assert_eq!(pages, 3);
+    let pdf = std::fs::read(&path).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert!(text.starts_with("%PDF-1."));
+    assert!(text.trim_end().ends_with("%%EOF"));
+    let boxes: Vec<&str> = text
+        .match_indices("/MediaBox [0 0 3 ")
+        .map(|(at, _)| text[at..].split(']').next().unwrap())
+        .collect();
+    assert_eq!(
+        boxes,
+        vec![
+            "/MediaBox [0 0 3 14400",
+            "/MediaBox [0 0 3 14400",
+            "/MediaBox [0 0 3 200"
+        ]
+    );
+    assert!(text.contains("/Count 3"));
+    assert!(text.contains("/ICCBased"));
+    assert_eq!(
+        text.matches("/Subtype /Image").count(),
+        3,
+        "one raster per page"
+    );
+}

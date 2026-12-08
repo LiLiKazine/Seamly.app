@@ -6,7 +6,7 @@
 
 use crate::worker::Worker;
 use boltffi::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -26,6 +26,8 @@ static WORKER: Worker = Worker::new("stitch-store");
 // A delete waits for any stitch of the same set, which can take seconds; on its own thread it
 // never holds up an open or a save of something else.
 static DELETE_WORKER: Worker = Worker::new("stitch-store-delete");
+// Drawing a long Stitch into a file takes seconds; on its own thread it never delays a save.
+static RENDER_WORKER: Worker = Worker::new("stitch-render");
 
 #[data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -293,6 +295,10 @@ pub enum BridgeStitchError {
     },
     /// The set, or the Stitch it would become, is already in the store.
     AlreadyExists,
+    /// The Stitch could not be drawn or its file written; no file is left.
+    RenderFailed {
+        detail: String,
+    },
     Unexpected {
         detail: String,
     },
@@ -421,6 +427,34 @@ impl StitchStoreRequest {
         let repository = self.repository.clone();
         DELETE_WORKER
             .run(move || repository.delete(item).map_err(store_error))
+            .await
+            .map_err(worker_unavailable)?
+    }
+
+    /// Writes the Stitch as a PNG at `to`, tagged with its colour profile.
+    pub async fn export_png(&self, id: String, to: String) -> Result<(), BridgeStitchError> {
+        let id = parse_id::<StitchId>(&id)?;
+        let repository = self.repository.clone();
+        RENDER_WORKER
+            .run(move || {
+                repository
+                    .export_png(id, Path::new(&to))
+                    .map_err(store_error)
+            })
+            .await
+            .map_err(worker_unavailable)?
+    }
+
+    /// Writes the Stitch as a paginated PDF at `to` and returns its page count.
+    pub async fn export_pdf(&self, id: String, to: String) -> Result<u32, BridgeStitchError> {
+        let id = parse_id::<StitchId>(&id)?;
+        let repository = self.repository.clone();
+        RENDER_WORKER
+            .run(move || {
+                repository
+                    .export_pdf(id, Path::new(&to))
+                    .map_err(store_error)
+            })
             .await
             .map_err(worker_unavailable)?
     }
@@ -576,6 +610,9 @@ fn store_error(error: StoreError) -> BridgeStitchError {
             },
         },
         StoreError::Io { .. } => BridgeStitchError::WriteFailed {
+            detail: error.to_string(),
+        },
+        StoreError::Render { .. } => BridgeStitchError::RenderFailed {
             detail: error.to_string(),
         },
     }

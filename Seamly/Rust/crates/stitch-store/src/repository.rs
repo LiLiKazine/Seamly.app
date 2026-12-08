@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError, Weak};
 
 use sha2::{Digest, Sha256};
+use stitch_core::render::RenderError;
 use stitch_core::{
     PlanError, RepairBatch, RepairError, RepairableJoin, SavedStitch, SourceSetId, StitchId,
 };
@@ -129,6 +130,11 @@ pub enum StoreError {
         context: String,
         source: io::Error,
     },
+    /// The Stitch could not be drawn or its file written; no file is left.
+    Render {
+        id: StitchId,
+        error: RenderError,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -151,6 +157,7 @@ impl fmt::Display for StoreError {
             Self::AlreadyExists(item) => write!(f, "{item} is already in the store"),
             Self::Planning(error) => write!(f, "planning failed: {error:?}"),
             Self::Io { context, source } => write!(f, "{context}: {source}"),
+            Self::Render { id, error } => write!(f, "Stitch {id} could not be rendered: {error}"),
         }
     }
 }
@@ -163,6 +170,7 @@ impl std::error::Error for StoreError {
             | Self::Io { source, .. } => Some(source),
             Self::Unreadable { error, .. } => Some(error),
             Self::InvalidRepair(error) => Some(error),
+            Self::Render { error, .. } => Some(error),
             _ => None,
         }
     }

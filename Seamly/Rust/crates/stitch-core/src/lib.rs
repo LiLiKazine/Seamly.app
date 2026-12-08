@@ -12,6 +12,7 @@ mod planning;
 mod refinement;
 pub use planning::{AutomaticBar, FrozenPlan, FrozenSeam, OrderStrategy, PlanError, plan_source};
 
+pub mod export;
 pub mod render;
 mod repair;
 mod saved_stitch;

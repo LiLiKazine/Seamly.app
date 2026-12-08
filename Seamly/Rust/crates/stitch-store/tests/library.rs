@@ -496,3 +496,67 @@ fn debug_publish_saves_the_given_seams_through_the_same_writer() {
         snapshot
     );
 }
+
+#[test]
+fn a_saved_stitch_exports_from_its_own_folder() {
+    let container = Container::new();
+    let id = container.adopt(1, "2026-12-08T10:00:00Z", Origin::Photos, &[0, 55, 110]);
+    let snapshot = container.repository().stitch_source(id, || false).unwrap();
+    let layout = stitch_core::render::layout(&snapshot.stitch).unwrap();
+    let png_path = container.path.join("out.png");
+
+    container
+        .repository()
+        .export_png(stitch_id(1), &png_path)
+        .unwrap();
+
+    let decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(&png_path).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().icc_profile.as_deref(), Some(&[0xAC; 64][..]));
+    assert_eq!(
+        (reader.info().width, reader.info().height),
+        (WIDTH as u32, layout.height)
+    );
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgba).unwrap();
+    // The first frame's top row is the image's top row, unconverted.
+    let top: Vec<u8> = frame(0)[..WIDTH * 4]
+        .chunks(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    assert_eq!(rgba[..WIDTH * 4], top[..]);
+
+    let pdf_path = container.path.join("out.pdf");
+    let pages = container
+        .repository()
+        .export_pdf(stitch_id(1), &pdf_path)
+        .unwrap();
+    assert_eq!(pages, 1);
+    let pdf = fs::read(&pdf_path).unwrap();
+    let media_box = format!("/MediaBox [0 0 {WIDTH} {}]", layout.height);
+    assert!(String::from_utf8_lossy(&pdf).contains(&media_box));
+
+    // No Stitch, no file; a Stitch without its profile is refused, not exported untagged.
+    let missing = container.path.join("missing.png");
+    assert!(matches!(
+        container.repository().export_png(stitch_id(9), &missing),
+        Err(StoreError::NotFound { .. })
+    ));
+    assert!(!missing.exists());
+    fs::remove_file(
+        container
+            .path
+            .join("sessions")
+            .join(stitch_id(1).to_string())
+            .join("profile.icc"),
+    )
+    .unwrap();
+    assert!(matches!(
+        container.repository().export_png(stitch_id(1), &missing),
+        Err(StoreError::Render {
+            error: stitch_core::render::RenderError::MissingProfile,
+            ..
+        })
+    ));
+    assert!(!missing.exists(), "a failed export leaves no partial file");
+}

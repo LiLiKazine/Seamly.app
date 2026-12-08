@@ -4,6 +4,7 @@
 //! `stitch-core`; this crate owns the on-disk encoding and the file-system rules.
 mod library;
 pub mod manifest;
+mod render;
 mod repository;
 mod source_set;
 

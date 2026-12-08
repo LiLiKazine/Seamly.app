@@ -10,7 +10,6 @@
 		D0D0D00000000000000000A3 /* StitchKit in Frameworks */ = {isa = PBXBuildFile; productRef = D0D0D00000000000000000A2 /* StitchKit */; };
 		B011F10000000000000000A3 /* StitchBridge in Frameworks */ = {isa = PBXBuildFile; productRef = B011F10000000000000000A2 /* StitchBridge */; };
 		D0D0D00000000000000000B3 /* StitchKit in Frameworks */ = {isa = PBXBuildFile; productRef = D0D0D00000000000000000B2 /* StitchKit */; };
-		B011F10000000000000000B3 /* StitchBridge in Frameworks */ = {isa = PBXBuildFile; productRef = B011F10000000000000000B2 /* StitchBridge */; };
 		D0D0D00000000000000000CD /* SeamlyBroadcast.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D0D0D00000000000000000C2 /* SeamlyBroadcast.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -124,7 +123,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				D0D0D00000000000000000B3 /* StitchKit in Frameworks */,
-				B011F10000000000000000B3 /* StitchBridge in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -246,7 +244,6 @@
 			name = SeamlyBroadcast;
 			packageProductDependencies = (
 				D0D0D00000000000000000B2 /* StitchKit */,
-				B011F10000000000000000B2 /* StitchBridge */,
 			);
 			productName = SeamlyBroadcast;
 			productReference = D0D0D00000000000000000C2 /* SeamlyBroadcast.appex */;
@@ -828,10 +825,6 @@
 		D0D0D00000000000000000B2 /* StitchKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = StitchKit;
-		};
-		B011F10000000000000000B2 /* StitchBridge */ = {
-			isa = XCSwiftPackageProductDependency;
-			productName = StitchBridge;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

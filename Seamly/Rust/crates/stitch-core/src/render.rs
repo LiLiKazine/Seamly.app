@@ -83,6 +83,12 @@ pub enum RenderError {
         rows: Range<u32>,
         height: u32,
     },
+    /// An exported file needs the profile its pixels are encoded in, and none was given.
+    MissingProfile,
+    /// Writing an exported file failed.
+    Write {
+        detail: String,
+    },
 }
 
 impl fmt::Display for RenderError {
@@ -106,6 +112,8 @@ impl fmt::Display for RenderError {
             Self::RowsOutOfRange { rows, height } => {
                 write!(f, "rows {rows:?} run past the image's {height} rows")
             }
+            Self::MissingProfile => write!(f, "no colour profile to tag the file with"),
+            Self::Write { detail } => write!(f, "the file could not be written: {detail}"),
         }
     }
 }

@@ -117,6 +117,17 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   band of BGRA rows; `render_preview` box-averages down to `PREVIEW_MAX_HEIGHT` (4096) in
   512-row bands, so the full image never exists at once. A missing seam is `MissingSeam`, not
   Compositor's median fallback: a saved Stitch is one validated chain.
+- Task 11: `stitch-core::export` writes a saved Stitch as a file, in 512-row bands. `write_png` is
+  8-bit RGBA tagged with the Stitch's own `profile.icc` (iCCP), via the `png` crate. `write_pdf` is
+  hand-written over `flate2`, one Flate-compressed `ICCBased` image XObject per page of at most
+  `PDF_PAGE_HEIGHT_LIMIT` (14 400) rows, so it streams too. A Stitch with no profile is refused
+  (`MissingProfile`) rather than exported untagged. `stitch-store` exports from the Stitch's own
+  folder (`export_png`/`export_pdf`, no lock — frames never change once saved), deletes a partial
+  file on failure, and the bridge runs exports on their own `stitch-render` worker.
+  `RenderParityTests` pins Rust's PNG and PDF to `StitchAssembler`'s over Example, Screenshots 1–4,
+  RealDevice youtube and a Display P3 copy of Screenshots: same size, colour-space name, ICC data
+  and bytes; same PDF page count and media boxes; Rust's PDF page 1 drawn back within 1 of the PNG.
+  `SeamlyBroadcast` no longer links `StitchBridge`.
 
 ## What Was Discovered
 
@@ -162,3 +173,11 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
 - **Saved dates are whole seconds.** Rust's record and manifest both take Swift's `.iso8601`
   shape, which has no fractional seconds, so a set and a Stitch made in the same second tie, and
   the Stitch wins Home. Before, a set's own `source.json` kept sub-second dates.
+- **A hand-written PDF is smaller than it sounds.** No PDF crate both streams pages and embeds an
+  ICC-based image colour space without pulling in a layout engine; the format needed here is
+  five object kinds and an xref table. `CGPDFDocument` opening it and drawing page 1 back to the
+  PNG's bytes is the check that it is well-formed.
+- **Rust's PDF applies the global trim; Swift's `writePDF` did not.** Every parity fixture has zero
+  trim, so the two agree there; on a trimmed Stitch the PDF now matches the PNG.
+- **wechat cannot be a render fixture any more.** It is disconnected under the Rust planner, so it
+  has no Stitch to draw.

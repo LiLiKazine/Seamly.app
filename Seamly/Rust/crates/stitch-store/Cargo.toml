@@ -22,4 +22,5 @@ fault-injection = []
 debug-seed = []
 
 [dev-dependencies]
+png = "0.18"
 stitch-store = { path = ".", features = ["fault-injection", "debug-seed"] }

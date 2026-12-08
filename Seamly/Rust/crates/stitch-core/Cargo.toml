@@ -2,3 +2,9 @@
 name = "stitch-core"
 version = "0.1.0"
 edition = "2024"
+
+[dependencies]
+# PNG: writes the iCCP chunk from raw profile bytes and streams rows (MIT OR Apache-2.0).
+png = "0.18"
+# Deflate for the PDF's image streams, written by hand in `export.rs` (MIT OR Apache-2.0).
+flate2 = "1"

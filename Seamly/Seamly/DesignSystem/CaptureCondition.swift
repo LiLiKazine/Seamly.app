@@ -216,6 +216,8 @@ nonisolated extension CaptureCondition {
         case .alreadyExists:
             // Only a repeated import can meet this, and the broadcast scan handles it itself.
             "This capture is already saved."
+        case .renderFailed:
+            "This capture couldn't be made into a file. Try again."
         case .unexpected:
             "Something went wrong with this capture. Reopen it and try again."
         }
