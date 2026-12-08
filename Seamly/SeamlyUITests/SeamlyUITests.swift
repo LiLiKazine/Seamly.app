@@ -105,7 +105,7 @@ final class SeamlyUITests: XCTestCase {
     @MainActor
     func testLibraryListsTheCapture() throws {
         let app = XCUIApplication()
-        app.launchArguments += ["-SeamlySeedMisalignedCapture"]
+        app.launchArguments += ["-SeamlyResetCaptures", "-SeamlySeedMisalignedCapture"]
         app.launch()
         dismissOnboardingIfPresented(app)
 

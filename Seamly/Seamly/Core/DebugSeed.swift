@@ -85,14 +85,19 @@ enum DebugSeed {
         }
     }
 
+    /// Every Library item goes: Stitches and Source image sets alike, since Home opens on either.
     @MainActor
     private static func resetAllCaptures() throws {
-        let store = SessionStore(containerURL: CaptureModel.appContainerURL())
+        let container = CaptureModel.appContainerURL()
         let fm = FileManager.default
-        // No sessions directory yet is the expected case on a fresh container — `SessionStore
-        // .loadAll()` already tolerates this, so this reset does too.
-        guard fm.fileExists(atPath: store.sessionsDirectory.path) else { return }
-        try fm.removeItem(at: store.sessionsDirectory)
+        for directory in [
+            SessionStore(containerURL: container).sessionsDirectory,
+            container.appendingPathComponent("source-images", isDirectory: true),
+        ] {
+            // No directory yet is the expected case on a fresh container.
+            guard fm.fileExists(atPath: directory.path) else { continue }
+            try fm.removeItem(at: directory)
+        }
     }
 
     @MainActor

@@ -28,7 +28,7 @@ final class RepairUITests: XCTestCase {
     @MainActor
     func testAnsweringAJoinClearsTheFinding() throws {
         let app = XCUIApplication()
-        app.launchArguments += ["-SeamlySeedMisalignedCapture"]
+        app.launchArguments += ["-SeamlyResetCaptures", "-SeamlySeedMisalignedCapture"]
         app.launch()
         dismissOnboardingIfPresented(app)
 
@@ -95,7 +95,7 @@ final class RepairUITests: XCTestCase {
     @MainActor
     func testTheQueueOffersTheManualPathBehindAdjustManually() throws {
         let app = XCUIApplication()
-        app.launchArguments += ["-SeamlySeedMisalignedCapture"]
+        app.launchArguments += ["-SeamlyResetCaptures", "-SeamlySeedMisalignedCapture"]
         app.launch()
         dismissOnboardingIfPresented(app)
 
