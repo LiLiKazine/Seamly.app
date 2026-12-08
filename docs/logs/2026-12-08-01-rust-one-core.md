@@ -84,6 +84,18 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   `markGap`/`washGap`/`seamGap` tokens (already absent from `design-system/`).
   `Placement.destY(forBreakAfter:)` went with them; `Compositor` itself retires in Task 12.
 
+### Phase 2 — one writer
+
+- Task 8: `stitch-store` writes every record. `adopt_source_set(staging, NewSourceSet)` checks the
+  frames Swift staged inside the container, writes `record.json` (Rust's own `source-set.v1`) and
+  `profile.icc` into the folder and renames it to `source-images/<UUID>/`. `stitch_source(id,
+  is_cancelled)` plans with the origin's strategy, stages the Stitch in a hidden folder that
+  hard-links the set's frames, checks cancellation, renames it to `sessions/<UUID>/` and removes
+  the set; a planning failure is recorded on the set. `list_library()` returns both kinds newest
+  first plus every item it could not read; `delete(ItemId)` hides the folder in one rename, then
+  removes it. One process-wide lock per item serialises all of it; `stitch_source` holds the set,
+  then its Stitch.
+
 ## What Was Discovered
 
 - **The one parity difference is a Rust win.** On `DSNN4777.MP4`, `BatchStitcher` joined keyframes
@@ -115,3 +127,10 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
 - **Old manifests are now unreadable for repair.** Every manifest written before this change
   carries `segmentBreaks` (usually empty), and `manifest.rs` rejects unknown keys. The spec treats
   pre-release data as disposable, so there is no migration.
+
+- **A set's frames may need a second copy for planning.** Planning reads sRGB, and colour
+  conversion stays in Swift, so a set that is not sRGB carries an sRGB `matching_filename` per
+  frame. Only planning reads it; the Stitch links the original frames.
+- **Returning the in-memory Stitch was subtly wrong.** The manifest writes chrome sorted by frame
+  id, so the Stitch `stitch_source` built did not equal the one that opens. It now returns what it
+  saved, decoded from the bytes it wrote.

@@ -92,6 +92,10 @@ uuid_id!(
     /// A saved frame's identity: Swift's `Keyframe.id`, which owns its chrome record.
     FrameId
 );
+uuid_id!(
+    /// A Source image set's identity, which names its folder until it becomes a Stitch.
+    SourceSetId
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManifestFormat {

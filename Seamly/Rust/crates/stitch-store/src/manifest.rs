@@ -111,7 +111,7 @@ fn validate(stitch: &SavedStitch) -> Result<(), ManifestError> {
 
 /// The shape `ISO8601DateFormatter`'s default `.withInternetDateTime` accepts:
 /// `YYYY-MM-DDTHH:MM:SS` then `Z` or a `±HH:MM` / `±HHMM` offset. Swift always writes `Z`.
-fn is_internet_date_time(value: &str) -> bool {
+pub(crate) fn is_internet_date_time(value: &str) -> bool {
     let b = value.as_bytes();
     let digits = |range: std::ops::Range<usize>| {
         b.get(range.clone())

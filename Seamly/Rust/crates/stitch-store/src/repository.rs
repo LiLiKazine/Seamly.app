@@ -6,14 +6,19 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError, Weak};
 
 use sha2::{Digest, Sha256};
-use stitch_core::{RepairBatch, RepairError, RepairableJoin, SavedStitch, StitchId};
+use stitch_core::{
+    PlanError, RepairBatch, RepairError, RepairableJoin, SavedStitch, SourceSetId, StitchId,
+};
 
+use crate::library::ItemId;
 use crate::manifest::{self, ManifestError};
 
-const MANIFEST: &str = "manifest.json";
+pub(crate) const MANIFEST: &str = "manifest.json";
+pub(crate) const SESSIONS: &str = "sessions";
+pub(crate) const SOURCE_SETS: &str = "source-images";
 /// Our temp manifests are `.manifest.json.rust-<pid>-<n>.tmp`, so a sweep never touches the temp
 /// files Swift's `Data.write(options: .atomic)` makes in the same folder.
 const TEMP_PREFIX: &str = ".manifest.json.rust-";
@@ -67,7 +72,7 @@ pub struct StitchSnapshot {
 }
 
 impl StitchSnapshot {
-    fn new(stitch: SavedStitch, bytes: &[u8]) -> Self {
+    pub(crate) fn new(stitch: SavedStitch, bytes: &[u8]) -> Self {
         Self {
             joins: stitch.repairable_joins(),
             revision: StitchRevision::of(bytes),
@@ -104,6 +109,26 @@ pub enum StoreError {
     },
     /// Cancelled before publication; the previous manifest stands.
     Cancelled,
+    /// The Source image set's folder or record does not exist.
+    SourceSetNotFound {
+        id: SourceSetId,
+    },
+    /// The set's record exists but is not one the current build accepts.
+    SourceSetUnreadable {
+        id: SourceSetId,
+        detail: String,
+    },
+    /// What was handed to `adopt_source_set` is not a set this store will keep.
+    InvalidSourceSet(String),
+    /// The item is already in the store; adopting it again would make a second copy.
+    AlreadyExists(ItemId),
+    /// Planning refused the set. A set that was stitched records why on itself.
+    Planning(PlanError),
+    /// A file-system step on a Source image set or the library failed.
+    Io {
+        context: String,
+        source: io::Error,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -118,6 +143,14 @@ impl fmt::Display for StoreError {
                 write!(f, "Stitch {id} could not be saved: {source}")
             }
             Self::Cancelled => f.write_str("cancelled before the save was published"),
+            Self::SourceSetNotFound { id } => write!(f, "Source image set {id} not found"),
+            Self::SourceSetUnreadable { id, detail } => {
+                write!(f, "Source image set {id} is unreadable: {detail}")
+            }
+            Self::InvalidSourceSet(detail) => write!(f, "invalid Source image set: {detail}"),
+            Self::AlreadyExists(item) => write!(f, "{item} is already in the store"),
+            Self::Planning(error) => write!(f, "planning failed: {error:?}"),
+            Self::Io { context, source } => write!(f, "{context}: {source}"),
         }
     }
 }
@@ -125,7 +158,9 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ReadFailed { source, .. } | Self::WriteFailed { source, .. } => Some(source),
+            Self::ReadFailed { source, .. }
+            | Self::WriteFailed { source, .. }
+            | Self::Io { source, .. } => Some(source),
             Self::Unreadable { error, .. } => Some(error),
             Self::InvalidRepair(error) => Some(error),
             _ => None,
@@ -133,21 +168,36 @@ impl std::error::Error for StoreError {
     }
 }
 
-/// A canonical container path and a Stitch in it.
-type LockKey = (PathBuf, StitchId);
-#[cfg(feature = "fault-injection")]
-type ReplaceFault = Arc<dyn Fn() -> io::Result<()> + Send + Sync>;
+/// A canonical container path and an item in it.
+type LockKey = (PathBuf, ItemId);
 
-/// The app-owned store of saved Stitches: `<container>/sessions/<UUID>/manifest.json`, the
-/// layout Swift's `SessionStore` publishes.
+/// Test seams, compiled only with the `fault-injection` feature (this crate's own tests).
+#[cfg(feature = "fault-injection")]
+#[derive(Clone, Default)]
+#[allow(clippy::type_complexity)]
+pub struct Hooks {
+    /// Runs after a repair's temp manifest is written and before replacement; an error is
+    /// treated as a failed write.
+    pub before_replace: Option<Arc<dyn Fn() -> io::Result<()> + Send + Sync>>,
+    /// Runs inside `stitch_source`, holding the set, after the new Stitch is staged and before
+    /// cancellation is checked and the Stitch published.
+    pub before_stitch_publish: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Runs when a call finds an item held by another and is about to wait for it.
+    pub on_lock_wait: Option<Arc<dyn Fn(ItemId) + Send + Sync>>,
+}
+
+/// The app-owned store: saved Stitches at `<container>/sessions/<UUID>/manifest.json` (the
+/// layout Swift's `SessionStore` reads) and Source image sets at
+/// `<container>/source-images/<UUID>/record.json`, each folder beside its frame files.
 ///
-/// Saves to one Stitch are serialized process-wide, across every repository on the same
-/// container, so two windows cannot interleave a reread and a replacement.
+/// Every save and delete of one item is serialized process-wide, across every repository on
+/// the same container, so two windows cannot interleave a reread and a replacement, and a
+/// delete cannot pull frames out from under a stitch.
 #[derive(Clone)]
 pub struct StitchRepository {
-    container: PathBuf,
+    pub(crate) container: PathBuf,
     #[cfg(feature = "fault-injection")]
-    replace_fault: Option<ReplaceFault>,
+    pub(crate) hooks: Hooks,
 }
 
 impl fmt::Debug for StitchRepository {
@@ -163,7 +213,7 @@ impl StitchRepository {
         Self {
             container: app_container,
             #[cfg(feature = "fault-injection")]
-            replace_fault: None,
+            hooks: Hooks::default(),
         }
     }
 
@@ -175,9 +225,21 @@ impl StitchRepository {
         app_container: PathBuf,
         fault: impl Fn() -> io::Result<()> + Send + Sync + 'static,
     ) -> Self {
+        Self::with_hooks(
+            app_container,
+            Hooks {
+                before_replace: Some(Arc::new(fault)),
+                ..Hooks::default()
+            },
+        )
+    }
+
+    /// Test seam, compiled only with the `fault-injection` feature: see [`Hooks`].
+    #[cfg(feature = "fault-injection")]
+    pub fn with_hooks(app_container: PathBuf, hooks: Hooks) -> Self {
         Self {
             container: app_container,
-            replace_fault: Some(Arc::new(fault)),
+            hooks,
         }
     }
 
@@ -202,10 +264,18 @@ impl StitchRepository {
         batch: &RepairBatch,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<StitchSnapshot, StoreError> {
-        let lock = stitch_lock(self.lock_key(id)?);
-        // The mutex guards no data, so a panic in another holder leaves nothing inconsistent.
-        let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.with_lock(ItemId::Stitch(id), || {
+            self.apply_repair_locked(id, expected, batch, is_cancelled)
+        })
+    }
 
+    fn apply_repair_locked(
+        &self,
+        id: StitchId,
+        expected: &StitchRevision,
+        batch: &RepairBatch,
+        is_cancelled: impl Fn() -> bool,
+    ) -> Result<StitchSnapshot, StoreError> {
         let folder = self.folder(id);
         let bytes = read_manifest(&folder, id)?;
         if StitchRevision::of(&bytes) != *expected {
@@ -230,7 +300,7 @@ impl StitchRepository {
         };
         let temp = TempManifest::write(&folder, &new_bytes).map_err(write_failed)?;
         #[cfg(feature = "fault-injection")]
-        if let Some(fault) = &self.replace_fault {
+        if let Some(fault) = &self.hooks.before_replace {
             fault().map_err(write_failed)?;
         }
         if is_cancelled() {
@@ -240,16 +310,45 @@ impl StitchRepository {
         Ok(StitchSnapshot::new(repaired, &new_bytes))
     }
 
-    fn folder(&self, id: StitchId) -> PathBuf {
+    pub(crate) fn folder(&self, id: StitchId) -> PathBuf {
         // Swift names the folder with `UUID.uuidString`, which is uppercase, as is `Display`.
-        self.container.join("sessions").join(id.to_string())
+        self.container.join(SESSIONS).join(id.to_string())
     }
 
-    fn lock_key(&self, id: StitchId) -> Result<LockKey, StoreError> {
+    pub(crate) fn set_folder(&self, id: SourceSetId) -> PathBuf {
+        self.container.join(SOURCE_SETS).join(id.to_string())
+    }
+
+    /// Runs `body` holding `item`, process-wide. The mutex guards no data, so a panic in
+    /// another holder leaves nothing inconsistent and a poisoned lock is simply taken.
+    pub(crate) fn with_lock<T>(
+        &self,
+        item: ItemId,
+        body: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let lock = item_lock(self.lock_key(item)?);
+        let _guard = match lock.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                #[cfg(feature = "fault-injection")]
+                if let Some(hook) = &self.hooks.on_lock_wait {
+                    hook(item);
+                }
+                lock.lock().unwrap_or_else(PoisonError::into_inner)
+            }
+        };
+        body()
+    }
+
+    fn lock_key(&self, item: ItemId) -> Result<LockKey, StoreError> {
         match fs::canonicalize(&self.container) {
-            Ok(container) => Ok((container, id)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(StoreError::NotFound { id }),
-            Err(source) => Err(StoreError::ReadFailed { id, source }),
+            Ok(container) => Ok((container, item)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(item.not_found()),
+            Err(source) => Err(StoreError::Io {
+                context: format!("the app container for {item} could not be resolved"),
+                source,
+            }),
         }
     }
 }
@@ -261,8 +360,8 @@ fn read_manifest(folder: &Path, id: StitchId) -> Result<Vec<u8>, StoreError> {
     })
 }
 
-/// One mutex per (canonical container, Stitch), shared by every repository in the process.
-fn stitch_lock(key: LockKey) -> Arc<Mutex<()>> {
+/// One mutex per (canonical container, item), shared by every repository in the process.
+fn item_lock(key: LockKey) -> Arc<Mutex<()>> {
     static LOCKS: OnceLock<Mutex<HashMap<LockKey, Weak<Mutex<()>>>>> = OnceLock::new();
     let mut locks = LOCKS
         .get_or_init(Default::default)

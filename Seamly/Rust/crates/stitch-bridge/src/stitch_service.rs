@@ -361,6 +361,21 @@ fn store_error(error: StoreError) -> BridgeStitchError {
             detail: error.to_string(),
         },
         StoreError::Cancelled => BridgeStitchError::Cancelled,
+        StoreError::SourceSetNotFound { .. } => BridgeStitchError::NotFound,
+        StoreError::SourceSetUnreadable { .. } => BridgeStitchError::Unreadable {
+            detail: error.to_string(),
+        },
+        StoreError::InvalidSourceSet(_) | StoreError::AlreadyExists(_) => {
+            BridgeStitchError::InvalidArgument {
+                detail: error.to_string(),
+            }
+        }
+        StoreError::Planning(_) => BridgeStitchError::Unexpected {
+            detail: error.to_string(),
+        },
+        StoreError::Io { .. } => BridgeStitchError::WriteFailed {
+            detail: error.to_string(),
+        },
     }
 }
 
