@@ -11,7 +11,7 @@ struct RustSourcePlannerTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let images = SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         let inputs = try [2, 0, 1].map { index in
             let image = images[index]
             let url = folder.appendingPathComponent("\(index).bgra")
@@ -33,7 +33,7 @@ struct RustSourcePlannerTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let images = SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         let inputs = try [2, 0, 1].map { index in
             let image = images[index]
             let url = folder.appendingPathComponent("\(index).bgra")
@@ -58,7 +58,7 @@ struct RustSourcePlannerTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 640, dy: 240)
+        let images = SourceImportTests.slices(count: 3, width: 120, sliceH: 640, dy: 240)
         let inputs = try images.enumerated().map { i, image in
             let url = folder.appendingPathComponent("\(i).bgra")
             try KeyframeIO.writeRaw(image, to: url)

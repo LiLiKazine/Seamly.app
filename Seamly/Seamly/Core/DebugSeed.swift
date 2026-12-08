@@ -30,7 +30,7 @@ enum DebugSeed {
     static let resetLaunchArgument = "-SeamlyResetCaptures"
 
     /// A fixed id, so repeated launches replace the seed instead of piling up captures.
-    private static let id = UUID(uuidString: "5EED0000-0000-0000-0000-00000000C0DE")!
+    static let id = UUID(uuidString: "5EED0000-0000-0000-0000-00000000C0DE")!
 
     private static let frameWidth = 300
     private static let frameHeight = 700
@@ -39,7 +39,7 @@ enum DebugSeed {
     /// What the manifest claims, which is what the user has to drag away. 60 px past the truth —
     /// far enough to duplicate a visible band of rows, and far outside the ±16 px the old draw
     /// path would have quietly fixed.
-    private static let storedDy = 420
+    static let storedDy = 420
 
     /// `@MainActor` names the actual requirement (`CaptureModel.appContainerURL()` reads/creates a
     /// directory and is declared on a `@MainActor` type); it does not depend on this app target's
@@ -47,18 +47,31 @@ enum DebugSeed {
     /// from `SeamlyApp.init()`, which the same default (or this annotation, if that ever changes)
     /// makes MainActor too.
     ///
-    /// The seed is an initial publication like any import, so it runs inside the app store's
-    /// `StitchStoreCoordinator` gate, marked as publishing. The gate is async and `SeamlyApp.init()`
-    /// is not, so this starts the work and leaves it in `seeding`; `AppShell` awaits that before its
-    /// first scan, so the seed is still on disk before anything lists captures.
+    /// Rust is the only writer of the app store, so the seed stages its frames like any import
+    /// and asks Rust to save them with the wrong geometry. That is async and `SeamlyApp.init()` is
+    /// not, so this starts the work and leaves it in `seeding`; `AppShell` awaits that before its
+    /// first scan, so the seed is on disk before anything lists captures. A reset asked for on the
+    /// same launch runs first, inside the same task.
     @MainActor
     static func seedIfRequested() {
-        guard ProcessInfo.processInfo.arguments.contains(launchArgument) else { return }
+        let arguments = ProcessInfo.processInfo.arguments
+        let reset = arguments.contains(resetLaunchArgument)
+        let seed = arguments.contains(launchArgument)
+        guard reset || seed else { return }
         let container = CaptureModel.appContainerURL()
+        let service = RustStitchService(appContainer: container)
         seeding = Task {
+            if reset {
+                do {
+                    try await resetAllCaptures(in: container, service: service)
+                } catch {
+                    // Loud: a test that assumed an empty store must not fail far from this cause.
+                    print("Seamly: DebugSeed reset FAILED: \(error)")
+                }
+            }
+            guard seed else { return }
             do {
-                try await StitchStoreCoordinator.shared(forAppContainer: container)
-                    .withExclusiveAccess(to: id, publishing: true) { try seed(in: container) }
+                try await Self.seed(in: container, service: service)
             } catch {
                 // A failed seed must be loud: the UI test that depends on it would otherwise fail
                 // somewhere far away, looking like a bug in the repair screen.
@@ -67,84 +80,49 @@ enum DebugSeed {
         }
     }
 
-    /// The seed started by `seedIfRequested()`, if one was asked for.
+    /// The reset and seed started by `seedIfRequested()`, if either was asked for.
     @MainActor
     private(set) static var seeding: Task<Void, Never>?
 
-    /// Same shape as `seedIfRequested()`, and run first from `SeamlyApp.init()` so a launch that
-    /// passes both arguments resets before it seeds rather than the other way around.
-    @MainActor
-    static func resetIfRequested() {
-        guard ProcessInfo.processInfo.arguments.contains(resetLaunchArgument) else { return }
-        do {
-            try resetAllCaptures()
-        } catch {
-            // Loud for the same reason as the seed failure above: a test that assumed an empty
-            // store must not fail somewhere far from this cause.
-            print("Seamly: DebugSeed reset FAILED: \(error)")
+    /// Every Library item goes, through Rust: Stitches and Source image sets alike, since Home
+    /// opens on either. Staged frames go too; nothing can be importing this early in a launch.
+    private static func resetAllCaptures(in container: URL, service: RustStitchService) async throws {
+        let listing = try service.listLibrary()
+        var items = listing.stitches.map { LibraryItemID.stitch($0.session.id) }
+            + listing.sources.map { LibraryItemID.source($0.id) }
+            + listing.unreadable.map(\.item)
+        // A seeded item Rust could not even list is still named by its fixed id.
+        items += [.stitch(id), .source(id)]
+        for item in items {
+            try await service.delete(item)
         }
+        try SourceImageStore(containerURL: container, service: service).removeAllStaging()
     }
 
-    /// Every Library item goes: Stitches and Source image sets alike, since Home opens on either.
-    @MainActor
-    private static func resetAllCaptures() throws {
-        let container = CaptureModel.appContainerURL()
-        let fm = FileManager.default
-        for directory in [
-            SessionStore(containerURL: container).sessionsDirectory,
-            container.appendingPathComponent("source-images", isDirectory: true),
-        ] {
-            // No directory yet is the expected case on a fresh container.
-            guard fm.fileExists(atPath: directory.path) else { continue }
-            try fm.removeItem(at: directory)
-        }
-    }
-
-    @MainActor
-    private static func seed(in container: URL) throws {
-        let store = SessionStore(containerURL: container)
-        try? store.delete(id)   // best-effort: nothing to remove on a clean install
-        let folder = try store.createFolder(for: id)
+    static func seed(in container: URL, service: RustStitchService) async throws {
+        // Replace an earlier seed. A delete of an item that is not there succeeds.
+        try await service.delete(.stitch(id))
+        try await service.delete(.source(id))
 
         let source = makeSource(width: frameWidth, height: frameHeight + trueDy)
-        var session = StitchSession(
-            id: id,
-            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-            status: .complete,
-            deviceScale: 1,
-            orientation: .portrait,
-            colorSpaceName: source.colorSpace?.name as String?
-        )
-        for index in 0..<2 {
-            let name = String(format: "kf-%04d.bgra", index)
-            let crop = source.cropping(to: CGRect(
-                x: 0, y: index * trueDy, width: frameWidth, height: frameHeight
-            ))!
-            try KeyframeIO.writeRaw(crop, to: folder.appendingPathComponent(name))
-            session.keyframes.append(
-                Keyframe(filename: name, pixelWidth: frameWidth, pixelHeight: frameHeight, index: index)
-            )
+        let crops = try (0..<2).map { index in
+            guard let crop = source.cropping(to: CGRect(x: 0, y: index * trueDy, width: frameWidth, height: frameHeight))
+            else { throw SeedError.crop }
+            return crop
         }
+        let store = SourceImageStore(containerURL: container, service: service)
+        _ = try await store.stage(crops, origin: .photos, id: id, stitchID: id,
+                                  createdAt: Date(timeIntervalSince1970: 1_700_000_000))
         // Wrong on purpose, and flagged — so the result screen shows the loud entry ("A join may
         // not line up") and the notice has something to stop saying once the join is lined up.
-        session.seams = [
+        // Rust gives every frame a confident zero bar measurement, so no bar question outranks
+        // the join this seed exists to exercise.
+        _ = try await service.debugPublishStitch(sourceID: id, seams: [
             Seam(fromIndex: 0, provisionalDy: storedDy, confidence: 0.2, isLowConfidence: true)
-        ]
-        // Every edge gets a confident, zero-inset automatic measurement rather than an unresolved
-        // (`automatic == nil`) record from `ensureChromeRecordsForKeyframes()`. With `automatic ==
-        // nil`, both edges would need review, `unresolvedChrome == 2`, and `unresolvedBars`
-        // (`Imperfection.Kind` rank 2) would outrank `flaggedJoins` (rank 3) as the primary
-        // imperfection — the result screen would show "Some bars may repeat" instead, and the text
-        // this seed exists to exercise ("A join may not line up") would be sitting unseen inside a
-        // collapsed disclosure.
-        session.keyframeChrome = session.keyframes.map {
-            KeyframeChrome(keyframeID: $0.id, automatic: ChromeMeasurement(insets: .zero, confidence: 0.9))
-        }
-        // Deliberately *not* frozen: freezing happens at import, and this capture never goes
-        // through one. That is what leaves the wrong offset in place for the test (and a human) to
-        // drag away.
-        try store.writeManifest(session)
+        ])
     }
+
+    private enum SeedError: Error { case crop }
 
     /// A monotonic vertical ramp so vertical position is unambiguous, plus horizontal structure so
     /// a misalignment is visible to a human looking at the screen.

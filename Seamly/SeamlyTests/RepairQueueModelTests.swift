@@ -597,7 +597,7 @@ struct RepairQueueModelTests {
 }
 
 /// The real Rust service, counting calls, with one optional injected `applyRepair` failure.
-private final class CountingStitchService: StitchServicing {
+private final class CountingStitchService: ForwardingStitchService, @unchecked Sendable {
     private struct State {
         var opens = 0
         var applies = 0
@@ -605,12 +605,7 @@ private final class CountingStitchService: StitchServicing {
         var stripJoinsFromNextApply = false
     }
 
-    let real: RustStitchService
     private let state = Mutex(State())
-
-    init(container: URL) {
-        real = RustStitchService(appContainer: container)
-    }
 
     var opens: Int { state.withLock { $0.opens } }
     var applies: Int { state.withLock { $0.applies } }
@@ -624,19 +619,19 @@ private final class CountingStitchService: StitchServicing {
         state.withLock { $0.stripJoinsFromNextApply = true }
     }
 
-    func openStitch(id: UUID) async throws -> OpenedStitch {
+    override func openStitch(id: UUID) async throws -> OpenedStitch {
         state.withLock { $0.opens += 1 }
-        return try await real.openStitch(id: id)
+        return try await super.openStitch(id: id)
     }
 
-    func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
+    override func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
         let failure = state.withLock { state -> StitchServiceError? in
             state.applies += 1
             defer { state.nextApplyFailure = nil }
             return state.nextApplyFailure
         }
         if let failure { throw failure }
-        let saved = try await real.applyRepair(id: id, revision: revision, batch: batch)
+        let saved = try await super.applyRepair(id: id, revision: revision, batch: batch)
         let strip = state.withLock { state -> Bool in
             defer { state.stripJoinsFromNextApply = false }
             return state.stripJoinsFromNextApply

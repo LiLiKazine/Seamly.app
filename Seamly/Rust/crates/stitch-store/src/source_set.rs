@@ -338,6 +338,68 @@ impl StitchRepository {
     }
 }
 
+#[cfg(feature = "debug-seed")]
+impl StitchRepository {
+    /// For the app's debug seed only: saves a set as its Stitch with the given seams instead of
+    /// planned ones — frames in source order, a confident zero bar measurement on every frame —
+    /// through the same writer, locks and atomic publication as `stitch_source`.
+    pub fn debug_publish_source(
+        &self,
+        id: SourceSetId,
+        seams: Vec<Seam>,
+    ) -> Result<StitchSnapshot, StoreError> {
+        self.with_lock(ItemId::SourceSet(id), || {
+            let set_folder = self.set_folder(id);
+            let record = read_record(&set_folder, id)?;
+            self.with_lock(ItemId::Stitch(record.stitch_id), || {
+                let count = record.frames.len();
+                let joins: Vec<_> = seams.iter().map(|s| s.from_index).collect();
+                if joins != (0..count as i64 - 1).collect::<Vec<_>>() {
+                    return Err(StoreError::InvalidSourceSet(format!(
+                        "{} frames need joins 0..{}, not {joins:?}",
+                        count,
+                        count - 1
+                    )));
+                }
+                let plan = FrozenPlan {
+                    ordered_input_indices: (0..count as u32).collect(),
+                    seams: seams
+                        .iter()
+                        .map(|seam| {
+                            let fits = |v: i64| {
+                                i32::try_from(v).map_err(|_| {
+                                    StoreError::InvalidSourceSet(format!("{v} does not fit"))
+                                })
+                            };
+                            Ok(stitch_core::FrozenSeam {
+                                from_index: seam.from_index as u32,
+                                dx: fits(seam.provisional_dx)?,
+                                dy: fits(seam.provisional_dy)?,
+                                confidence: seam.confidence,
+                                is_low_confidence: seam.is_low_confidence,
+                            })
+                        })
+                        .collect::<Result<_, StoreError>>()?,
+                    automatic_bars: (0..count as u32)
+                        .map(|input_index| stitch_core::AutomaticBar {
+                            input_index,
+                            top: 0,
+                            bottom: 0,
+                            top_confidence: 0.9,
+                            bottom_confidence: 0.9,
+                        })
+                        .collect(),
+                    order_assumed: false,
+                };
+                let stitch = stitch_from(&record, &plan)?;
+                let snapshot = self.publish(&set_folder, &stitch, &|| false)?;
+                self.remove_set_folder(id);
+                Ok(snapshot)
+            })
+        })
+    }
+}
+
 /// The failure a set records when planning it fails. A frame that cannot be read is input the
 /// planner never got.
 fn planning_failure(error: &StoreError) -> SourceFailure {

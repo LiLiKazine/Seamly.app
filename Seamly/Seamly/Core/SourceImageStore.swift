@@ -15,6 +15,8 @@ nonisolated enum SourceOrigin: String, Codable, Sendable {
     }
 }
 
+/// Why a set has no Stitch. Rust records the first, second, third and fifth; `planning` is the
+/// wording kept for a planner that fails in a way it does not name.
 nonisolated enum SourceFailure: String, Codable, Sendable {
     case insufficientInput
     case invalidInput
@@ -28,243 +30,216 @@ nonisolated enum SourceStatus: Codable, Equatable, Sendable {
     case failed(SourceFailure)
 }
 
-nonisolated struct SavedSourceImages: Codable, Equatable, Identifiable, Sendable {
+/// A saved Source image set, as Rust's record describes it.
+nonisolated struct SavedSourceImages: Equatable, Identifiable, Sendable {
     let id: UUID
+    /// The Stitch this set becomes. A broadcast's set and Stitch both keep the broadcast's id.
     let destinationID: UUID
     let createdAt: Date
     let origin: SourceOrigin
     /// A broadcast that stopped before the extension finalized it. Its Stitch keeps saying so.
     let endedEarly: Bool
-    /// Keyframes stay in source order (picker, decode or capture) and keep their identities when
-    /// stitched.
+    /// In source order (picker, decode or capture); `index` is the position. They keep their ids
+    /// when stitched.
     let keyframes: [Keyframe]
-    let colorSpaceNames: [String?]
+    /// Every frame of a set is encoded in this one colour space.
+    let colorSpaceName: String?
     var status: SourceStatus
 }
 
+/// Writes a set's pixel files and hands them to Rust, which writes the record.
+///
+/// Swift owns decoding and colour conversion, so it writes the frames — raw BGRA in the set's one
+/// colour space, plus an sRGB copy of each for planning when that space is not sRGB — into a
+/// staging folder inside the app container. `StitchServicing.adoptSourceSet` moves the folder into
+/// place. Nothing here writes a record.
 nonisolated struct SourceImageStore: Sendable {
-    let sessions: SessionStore
+    let service: any StitchServicing
     private let directory: URL
+    private let stagingDirectory: URL
     private let diagnostics: Diagnostics
 
-    init(containerURL: URL, diagnostics: Diagnostics = Diagnostics(containerURL: nil, category: .app)) {
+    init(containerURL: URL, service: any StitchServicing,
+         diagnostics: Diagnostics = Diagnostics(containerURL: nil, category: .app)) {
         let containerURL = containerURL.standardizedFileURL.resolvingSymlinksInPath()
-        self.sessions = SessionStore(containerURL: containerURL)
+        self.service = service
         self.directory = containerURL.appendingPathComponent("source-images", isDirectory: true)
+        self.stagingDirectory = containerURL.appendingPathComponent("staging", isDirectory: true)
         self.diagnostics = diagnostics
     }
 
-    func stage(_ images: [CGImage], origin: SourceOrigin) throws -> SavedSourceImages {
+    /// Writes `images` as a new set and adopts it. The default ids and date are a fresh import's;
+    /// the debug seed passes fixed ones.
+    @concurrent
+    func stage(_ images: [CGImage], origin: SourceOrigin, id: UUID = UUID(), stitchID: UUID = UUID(),
+               createdAt: Date = Date()) async throws -> SavedSourceImages {
         guard images.count >= 2 else { throw SourcePlanningError.insufficientInput }
-
-        let id = UUID()
-        let files = FileManager.default
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
-        let temporary = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                      appropriateFor: directory, create: true)
-        defer { removeFolder(at: temporary) }
-        // The Stitch manifest has one tag. Keep the original encoding only when that tag can
-        // reconstruct the same RGB profile for every frame.
-        let sharedProfileName = Self.sharedRGBProfileName(for: images)
-        let outputColorSpace = sharedProfileName == nil ? CGColorSpace(name: CGColorSpace.sRGB)! : nil
-        let keyframes = try images.enumerated().map { index, image in
-            let filename = Self.filename(for: index)
-            try KeyframeIO.writeRaw(image, to: temporary.appendingPathComponent(filename), colorSpace: outputColorSpace)
-            return Keyframe(filename: filename, pixelWidth: image.width, pixelHeight: image.height, index: index)
-        }
-        let source = SavedSourceImages(
-            id: id,
-            destinationID: UUID(),
-            createdAt: Date(),
-            origin: origin,
-            endedEarly: false,
-            keyframes: keyframes,
-            colorSpaceNames: Array(repeating: sharedProfileName ?? CGColorSpace.sRGB as String, count: images.count),
-            status: .ready
-        )
-        try write(source, in: temporary)
-        // The scratch directory is on the destination volume. This move publishes its complete
-        // contents at once, and the OS can purge temporary files left behind by an interruption.
-        try files.moveItem(at: temporary, to: folder(for: id))
-        return source
-    }
-
-    /// Take a finished broadcast out of the App Group as a Source image set. Its keyframes, ids
-    /// and capture order are kept; only the record is new. The set's record is written into the
-    /// broadcast's own folder first and the folder then moves in ONE rename, so the App Group copy
-    /// is consumed exactly once: an interruption before the rename leaves the broadcast where it
-    /// was, to be adopted on the next scan, and nothing after it can import it again. The Stitch
-    /// it becomes keeps the broadcast's id.
-    func adoptBroadcast(folder broadcast: URL, session: StitchSession) throws -> SavedSourceImages {
-        guard session.keyframes.count >= 2 else { throw SourcePlanningError.insufficientInput }
-        let keyframes = session.keyframes.sorted { $0.index < $1.index }.enumerated().map { slot, keyframe in
-            var keyframe = keyframe
-            keyframe.index = slot
-            return keyframe
-        }
-        let source = SavedSourceImages(
-            id: UUID(),
-            destinationID: session.id,
-            createdAt: session.createdAt,
-            origin: .broadcast,
-            endedEarly: session.status == .recording,
-            keyframes: keyframes,
-            colorSpaceNames: Array(repeating: session.colorSpaceName, count: keyframes.count),
-            status: .ready
-        )
-        try Self.validate(source)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try write(source, in: broadcast)
-        try FileManager.default.moveItem(at: broadcast, to: folder(for: source.id))
-        return source
-    }
-
-    /// Whether a broadcast with this id already became a set or a Stitch here.
-    func hasAdopted(broadcastID: UUID) throws -> Bool {
-        try isPublished(destinationID: broadcastID) || loadSources().contains { $0.destinationID == broadcastID }
-    }
-
-    func loadSources() throws -> [SavedSourceImages] {
-        let entries: [URL]
+        let staging = try makeStagingFolder()
         do {
-            entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        } catch let error as CocoaError where Self.isMissingFile(error) {
-            return []
-        }
-        return entries.compactMap { entry -> SavedSourceImages? in
-            guard let id = UUID(uuidString: entry.lastPathComponent) else { return nil }
-            do {
-                let source = try loadSource(id: id)
-                if isPublished(source) {
-                    // A readable manifest also reconciles a restart between publication and cleanup.
-                    removeStaging(for: source.id)
-                    return nil
-                }
-                return source
-            } catch let error as CocoaError where Self.isMissingFile(error) {
-                // A live writer only installs a complete directory. A folder missing metadata
-                // can only be an abandoned partial source or a cleanup already underway.
-                removeStaging(for: id)
-                return nil
-            } catch {
-                diagnostics.log("source images \(id.uuidString): metadata read failed: \(error)")
-                return nil
+            // A set has one colour space. Keep the original encoding only when one name can
+            // reconstruct the same RGB profile for every frame; otherwise convert to sRGB.
+            let sharedName = Self.sharedRGBProfileName(for: images)
+            let space = try Self.colorSpace(named: sharedName ?? CGColorSpace.sRGB as String)
+            var frames: [SourceFrameFile] = []
+            for (index, image) in images.enumerated() {
+                try Task.checkCancellation()
+                let filename = String(format: "kf-%04d.bgra", index)
+                try KeyframeIO.writeRaw(image, to: staging.appendingPathComponent(filename),
+                                        colorSpace: sharedName == nil ? space : nil)
+                let matching = try writeMatchingCopy(of: image, named: filename, in: staging, space: space)
+                frames.append(SourceFrameFile(id: UUID(), filename: filename, width: image.width,
+                                              height: image.height, matchingFilename: matching))
             }
-        }.sorted { $0.createdAt > $1.createdAt }
-    }
-
-    func loadSource(id: UUID) throws -> SavedSourceImages {
-        let data = try Data(contentsOf: metadataURL(in: folder(for: id)))
-        let source = try JSONDecoder().decode(SavedSourceImages.self, from: data)
-        guard source.id == id else { throw SourcePlanningError.invalidInput }
-        try Self.validate(source)
-        return source
-    }
-
-    /// A broadcast keeps the extension's file names, so a name is checked for shape, not spelling.
-    private static func validate(_ source: SavedSourceImages) throws {
-        let names = source.keyframes.map(\.filename)
-        guard source.destinationID != source.id,
-              source.keyframes.count >= 2,
-              source.keyframes.count == source.colorSpaceNames.count,
-              Set(source.keyframes.map(\.id)).count == source.keyframes.count,
-              Set(names).count == names.count,
-              source.keyframes.enumerated().allSatisfy({ index, frame in
-                  frame.index == index && isPlainKeyframeName(frame.filename) &&
-                      frame.pixelWidth > 0 && frame.pixelHeight > 0
-              }) else {
-            throw SourcePlanningError.invalidInput
+            let set = NewSourceSet(id: id, stitchID: stitchID, createdAt: createdAt, origin: origin,
+                                   endedEarly: false, colorSpaceName: space.name as String?,
+                                   iccProfile: try Self.iccProfile(of: space), frames: frames)
+            return try await service.adoptSourceSet(staging: staging, set: set)
+        } catch {
+            removeStaging(staging)
+            throw error
         }
     }
 
-    private static func isPlainKeyframeName(_ name: String) -> Bool {
-        name.hasSuffix(".bgra") && !name.hasPrefix(".") && !name.contains("/")
+    nonisolated enum BroadcastAdoption: Sendable {
+        case adopted(SavedSourceImages)
+        /// This broadcast is already a set or a Stitch here.
+        case alreadyAdopted
+    }
+
+    /// Takes a finished broadcast out of the App Group as a Source image set. Its keyframes, ids,
+    /// date and capture order are kept, and the set and its Stitch keep the broadcast's id.
+    ///
+    /// The frames are linked into a staging folder, never moved, so the App Group copy is removed
+    /// only once Rust has adopted the set. Rust refusing the id as already saved is what makes
+    /// that safe to repeat: an interruption between adopting and removing is finished by the next
+    /// scan, which drops the leftover broadcast.
+    @concurrent
+    func adoptBroadcast(folder broadcast: URL, session: StitchSession) async throws -> BroadcastAdoption {
+        guard session.keyframes.count >= 2 else { throw SourcePlanningError.insufficientInput }
+        let keyframes = session.keyframes.sorted { $0.index < $1.index }
+        let space = try Self.colorSpace(named: session.colorSpaceName ?? CGColorSpace.sRGB as String)
+        let staging = try makeStagingFolder()
+        let adoption: BroadcastAdoption
+        do {
+            var frames: [SourceFrameFile] = []
+            for keyframe in keyframes {
+                try Task.checkCancellation()
+                let from = broadcast.appendingPathComponent(keyframe.filename)
+                try Self.link(from, to: staging.appendingPathComponent(keyframe.filename))
+                var matching: String?
+                if !Self.isSRGB(space) {
+                    let image = try KeyframeIO.readRaw(from: from, width: keyframe.pixelWidth,
+                                                       height: keyframe.pixelHeight, colorSpace: space)
+                    matching = try writeMatchingCopy(of: image, named: keyframe.filename, in: staging, space: space)
+                }
+                frames.append(SourceFrameFile(id: keyframe.id, filename: keyframe.filename,
+                                              width: keyframe.pixelWidth, height: keyframe.pixelHeight,
+                                              matchingFilename: matching))
+            }
+            let set = NewSourceSet(id: session.id, stitchID: session.id, createdAt: session.createdAt,
+                                   origin: .broadcast, endedEarly: session.status == .recording,
+                                   colorSpaceName: space.name as String?,
+                                   iccProfile: try Self.iccProfile(of: space), frames: frames)
+            adoption = .adopted(try await service.adoptSourceSet(staging: staging, set: set))
+        } catch StitchServiceError.alreadyExists {
+            removeStaging(staging)
+            adoption = .alreadyAdopted
+        } catch {
+            removeStaging(staging)
+            throw error
+        }
+        try FileManager.default.removeItem(at: broadcast)
+        return adoption
     }
 
     func keyframeURL(_ keyframe: Keyframe, sourceID: UUID) -> URL {
-        folder(for: sourceID).appendingPathComponent(keyframe.filename)
+        directory.appendingPathComponent(sourceID.uuidString, isDirectory: true)
+            .appendingPathComponent(keyframe.filename)
     }
 
-    func planningInputs(for source: SavedSourceImages) -> [SourcePlanInput] {
-        zip(source.keyframes, source.colorSpaceNames).map { keyframe, colorSpaceName in
-            SourcePlanInput(
-                url: keyframeURL(keyframe, sourceID: source.id),
-                pixelWidth: keyframe.pixelWidth,
-                pixelHeight: keyframe.pixelHeight,
-                colorSpaceName: colorSpaceName
-            )
-        }
-    }
-
-    func recordFailure(_ failure: SourceFailure, for source: SavedSourceImages) {
-        var updated = source
-        updated.status = .failed(failure)
+    /// Removes staging folders an interrupted import left behind. Only old ones: another window
+    /// may be filling a fresh one right now.
+    func sweepStaging(olderThan age: TimeInterval = 3600) {
+        let files = FileManager.default
+        let entries: [URL]
         do {
-            try write(updated, in: folder(for: source.id))
+            entries = try files.contentsOfDirectory(at: stagingDirectory,
+                                                    includingPropertiesForKeys: [.contentModificationDateKey])
+        } catch let error as CocoaError where Self.isMissingFile(error) {
+            return   // Nothing has ever been staged.
         } catch {
-            // If storage cannot write a status, the last metadata still exposes the images.
-            diagnostics.log("source images \(source.id.uuidString): failure status write failed: \(error)")
+            diagnostics.log("staging sweep: listing FAILED: \(error)")
+            return
         }
-    }
-
-    func isPublished(_ source: SavedSourceImages) -> Bool {
-        isPublished(destinationID: source.destinationID)
-    }
-
-    func isPublished(destinationID: UUID) -> Bool {
-        do {
-            let session = try sessions.readManifest(for: destinationID)
-            guard session.id == destinationID else {
-                diagnostics.log("session \(destinationID.uuidString): unexpected manifest ID \(session.id.uuidString)")
-                return false
+        for entry in entries {
+            do {
+                let modified = try entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                guard let modified, Date().timeIntervalSince(modified) > age else { continue }
+                try files.removeItem(at: entry)
+            } catch {
+                diagnostics.log("staging sweep: \(entry.lastPathComponent) FAILED: \(error)")
             }
-            return true
-        } catch let error as CocoaError where Self.isMissingFile(error) {
-            return false
-        } catch {
-            diagnostics.log("session \(destinationID.uuidString): manifest read failed: \(error)")
-            return false
         }
     }
 
-    /// Delete a saved set. A set already gone is the outcome asked for, not a failure.
-    func delete(sourceID: UUID) throws {
+    /// Removes every staging folder, whatever its age. Only the debug reset may, before any
+    /// import can be running.
+    func removeAllStaging() throws {
         do {
-            try FileManager.default.removeItem(at: folder(for: sourceID))
+            try FileManager.default.removeItem(at: stagingDirectory)
         } catch let error as CocoaError where Self.isMissingFile(error) {
-            // Already removed — by its own publication, or another window's delete.
+            // Nothing has ever been staged.
         }
     }
 
-    func removeStaging(for id: UUID) {
-        removeFolder(at: folder(for: id))
+    private func makeStagingFolder() throws -> URL {
+        let folder = stagingDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
-    private func removeFolder(at folder: URL) {
+    private func removeStaging(_ folder: URL) {
         do {
             try FileManager.default.removeItem(at: folder)
         } catch let error as CocoaError where Self.isMissingFile(error) {
-            // A successful move or another cleanup already removed the temporary directory.
+            // Rust moved it into place before the failure, or it was never filled.
         } catch {
-            diagnostics.log("source images \(folder.lastPathComponent): staging cleanup failed: \(error)")
+            diagnostics.log("staging \(folder.lastPathComponent): cleanup FAILED: \(error)")
         }
     }
 
-    private func write(_ source: SavedSourceImages, in folder: URL) throws {
-        let data = try JSONEncoder().encode(source)
-        try data.write(to: metadataURL(in: folder), options: .atomic)
+    /// Writes the sRGB copy planning reads, or nothing when `space` is already sRGB.
+    private func writeMatchingCopy(of image: CGImage, named filename: String, in folder: URL,
+                                   space: CGColorSpace) throws -> String? {
+        guard !Self.isSRGB(space) else { return nil }
+        let name = filename.replacingOccurrences(of: ".bgra", with: ".srgb.bgra")
+        try KeyframeIO.writeRaw(image, to: folder.appendingPathComponent(name),
+                                colorSpace: try Self.colorSpace(named: CGColorSpace.sRGB as String))
+        return name
     }
 
-    func folder(for id: UUID) -> URL {
-        directory.appendingPathComponent(id.uuidString, isDirectory: true)
+    /// Both containers live on the data volume, so a frame is linked rather than copied. A
+    /// cross-volume link is the one failure with an equivalent: copy the bytes instead.
+    private static func link(_ source: URL, to destination: URL) throws {
+        do {
+            try FileManager.default.linkItem(at: source, to: destination)
+        } catch let error as CocoaError where (error.underlying as? POSIXError)?.code == .EXDEV {
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
     }
 
-    private func metadataURL(in folder: URL) -> URL {
-        folder.appendingPathComponent("source.json")
+    private static func isSRGB(_ space: CGColorSpace) -> Bool {
+        space.name == CGColorSpace.sRGB
     }
 
-    private static func filename(for index: Int) -> String {
-        String(format: "kf-%04d.bgra", index)
+    private static func colorSpace(named name: String) throws -> CGColorSpace {
+        guard let space = CGColorSpace(name: name as CFString) else { throw SourcePlanningError.invalidInput }
+        return space
+    }
+
+    private static func iccProfile(of space: CGColorSpace) throws -> Data {
+        guard let data = space.copyICCData() as Data?, !data.isEmpty else { throw SourcePlanningError.invalidInput }
+        return data
     }
 
     private static func sharedRGBProfileName(for images: [CGImage]) -> String? {

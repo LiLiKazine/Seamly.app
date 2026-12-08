@@ -2,15 +2,85 @@ import Foundation
 import StitchBridge
 import StitchKit
 
-/// Opens saved Stitches and applies guided-repair batches to them. Rust owns the manifest:
-/// it reads, validates, repairs and atomically replaces it, and hands back what it saved.
+/// The app store, through Rust. Rust writes every record: it adopts the frames Swift stages as a
+/// Source image set, plans and saves the Stitch it becomes, lists and deletes items, opens a
+/// Stitch and atomically applies a repair to it, and hands back what it saved. Every save and
+/// delete of one item is serialised inside Rust, across every window.
 nonisolated protocol StitchServicing: Sendable {
+    /// Makes `staging` — a folder of frame files inside the app container — a Source image set.
+    /// Throws `StitchServiceError.alreadyExists` when the set or its Stitch is already saved.
+    func adoptSourceSet(staging: URL, set: NewSourceSet) async throws -> SavedSourceImages
+
+    /// Plans a set, saves its Stitch and removes the set. A planning failure is recorded on the
+    /// set and thrown as `SourcePlanningError`.
+    func stitchSource(id: UUID) async throws -> OpenedStitch
+
+    /// Every Stitch and set, newest first, read on the calling thread.
+    func listLibrary() throws -> LibraryListing
+
+    /// Deletes after any save or stitch of the item ends. An item already gone is not an error.
+    func delete(_ item: LibraryItemID) async throws
+
+    #if DEBUG
+    /// The debug seed's only way to save a Stitch with chosen geometry.
+    func debugPublishStitch(sourceID: UUID, seams: [Seam]) async throws -> OpenedStitch
+    #endif
+
     func openStitch(id: UUID) async throws -> OpenedStitch
 
     /// Saves `batch` against the Stitch at `revision`. Throws `CancellationError` only when the
     /// save was stopped before the manifest was replaced. A save that completed is returned even
     /// if the calling task was cancelled meanwhile; whether to present it is the caller's call.
     func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch
+}
+
+nonisolated enum LibraryItemID: Sendable, Hashable, CustomStringConvertible {
+    case stitch(UUID)
+    case source(UUID)
+
+    var description: String {
+        switch self {
+        case .stitch(let id): "stitch \(id.uuidString.prefix(8))"
+        case .source(let id): "source images \(id.uuidString.prefix(8))"
+        }
+    }
+}
+
+/// One frame file in a staged set, in source order. `id` is the keyframe id it keeps.
+nonisolated struct SourceFrameFile: Sendable, Equatable {
+    let id: UUID
+    let filename: String
+    let width: Int
+    let height: Int
+    /// An sRGB copy only planning reads, written when the set's own colour space is not sRGB.
+    let matchingFilename: String?
+}
+
+/// What Swift hands over with a staged folder of frames.
+nonisolated struct NewSourceSet: Sendable, Equatable {
+    let id: UUID
+    let stitchID: UUID
+    let createdAt: Date
+    let origin: SourceOrigin
+    let endedEarly: Bool
+    let colorSpaceName: String?
+    /// The profile every frame is encoded in, which the Stitch's renders carry.
+    let iccProfile: Data
+    let frames: [SourceFrameFile]
+}
+
+nonisolated struct LibraryListing: Sendable {
+    nonisolated struct Unreadable: Sendable {
+        let item: LibraryItemID
+        /// For `Diagnostics`, never for display.
+        let detail: String
+    }
+
+    /// Newest first.
+    let stitches: [OpenedStitch]
+    /// Newest first.
+    let sources: [SavedSourceImages]
+    let unreadable: [Unreadable]
 }
 
 /// A saved Stitch as of one exact manifest: the session the renderer draws, the joins a
@@ -85,11 +155,14 @@ nonisolated enum StitchServiceError: Error, Equatable, Sendable {
     case invalidRepair(detail: String)
     /// Writing the repaired manifest failed. The previous manifest is untouched.
     case writeFailed(detail: String)
+    /// The set, or the Stitch it becomes, is already saved.
+    case alreadyExists
     case unexpected(detail: String)
 }
 
 nonisolated struct RustStitchService: StitchServicing {
-    /// The app's own container; Stitches live under `sessions/<id>/`.
+    /// The app's own container; Stitches live under `sessions/<id>/`, sets under
+    /// `source-images/<id>/`.
     let appContainer: URL
     /// Test seam: runs inside the independent call task after Rust has returned successfully
     /// and before the caller resumes. Only the `#if DEBUG` initializer sets it; otherwise a no-op.
@@ -106,6 +179,81 @@ nonisolated struct RustStitchService: StitchServicing {
     init(appContainer: URL, afterBridgeReturns: @escaping @Sendable () -> Void) {
         self.appContainer = appContainer
         self.afterBridgeReturns = afterBridgeReturns
+    }
+    #endif
+
+    @concurrent
+    func adoptSourceSet(staging: URL, set: NewSourceSet) async throws -> SavedSourceImages {
+        let bridgeSet = try Self.bridgeSet(set)
+        try Task.checkCancellation()
+        let adopted = try await perform {
+            try await $0.adoptSourceSet(staging: staging.path, set: bridgeSet)
+        }
+        return try Self.source(adopted)
+    }
+
+    /// If the saved Stitch then fails to map onto `StitchSession`, this throws `.unreadable`
+    /// even though the Stitch stands on disk.
+    @concurrent
+    func stitchSource(id: UUID) async throws -> OpenedStitch {
+        try Task.checkCancellation()
+        let snapshot = try await perform { try await $0.stitchSource(id: id.uuidString) }
+        // Deliberately no cancellation check: a saved Stitch must be reported.
+        return try Self.opened(snapshot)
+    }
+
+    func listLibrary() throws -> LibraryListing {
+        let library: BridgeLibrary
+        do {
+            library = try StitchStoreRequest(appContainer: appContainer.path).listLibrary()
+        } catch let error as BridgeStitchError {
+            throw Self.serviceError(error)
+        }
+        var stitches: [OpenedStitch] = []
+        var sources: [SavedSourceImages] = []
+        var unreadable = try library.unreadable.map {
+            LibraryListing.Unreadable(item: try Self.item($0.item), detail: $0.detail)
+        }
+        for entry in library.entries {
+            // An entry Swift cannot map is reported like one Rust could not read: never dropped.
+            switch entry {
+            case .stitch(let snapshot):
+                do { stitches.append(try Self.opened(snapshot)) } catch {
+                    unreadable.append(.init(item: .stitch(try Self.uuid(snapshot.stitch.id, "stitch id")),
+                                            detail: String(describing: error)))
+                }
+            case .sourceSet(let set):
+                do { sources.append(try Self.source(set)) } catch {
+                    unreadable.append(.init(item: .source(try Self.uuid(set.id, "set id")),
+                                            detail: String(describing: error)))
+                }
+            }
+        }
+        return LibraryListing(stitches: stitches, sources: sources, unreadable: unreadable)
+    }
+
+    @concurrent
+    func delete(_ item: LibraryItemID) async throws {
+        let bridgeItem: BridgeItemId = switch item {
+        case .stitch(let id): .stitch(id: id.uuidString)
+        case .source(let id): .sourceSet(id: id.uuidString)
+        }
+        try await perform { try await $0.delete(item: bridgeItem) }
+    }
+
+    #if DEBUG
+    @concurrent
+    func debugPublishStitch(sourceID: UUID, seams: [Seam]) async throws -> OpenedStitch {
+        let bridgeSeams = try seams.map {
+            BridgeSeam(fromIndex: try Self.int64($0.fromIndex, "seam fromIndex"),
+                       provisionalDy: try Self.int64($0.provisionalDy, "seam dy"),
+                       provisionalDx: try Self.int64($0.provisionalDx, "seam dx"),
+                       confidence: $0.confidence, isLowConfidence: $0.isLowConfidence)
+        }
+        let snapshot = try await perform {
+            try await $0.debugPublishStitch(source: sourceID.uuidString, seams: bridgeSeams)
+        }
+        return try Self.opened(snapshot)
     }
     #endif
 
@@ -133,9 +281,9 @@ nonisolated struct RustStitchService: StitchServicing {
     }
 
     /// Runs one generated await on its own request, forwarding Swift cancellation to Rust.
-    private func perform(
-        _ operation: @escaping @concurrent @Sendable (StitchStoreRequest) async throws -> BridgeStitchSnapshot
-    ) async throws -> BridgeStitchSnapshot {
+    private func perform<Value: Sendable>(
+        _ operation: @escaping @concurrent @Sendable (StitchStoreRequest) async throws -> Value
+    ) async throws -> Value {
         let request = StitchStoreRequest(appContainer: appContainer.path)
         let cancellation = Cancellation(request: request)
         // BoltFFI 0.32.1 can release a cancelled future before its next poll. The independent
@@ -143,9 +291,9 @@ nonisolated struct RustStitchService: StitchServicing {
         // cancellation still stops the work.
         let afterBridgeReturns = afterBridgeReturns
         let call = Task.detached(priority: Task.currentPriority) {
-            let snapshot = try await operation(request)
+            let value = try await operation(request)
             afterBridgeReturns()
-            return snapshot
+            return value
         }
         do {
             return try await withTaskCancellationHandler {
@@ -179,6 +327,15 @@ nonisolated struct RustStitchService: StitchServicing {
         case .unreadable(let detail): StitchServiceError.unreadable(detail: detail)
         case .invalidRepair(let detail): StitchServiceError.invalidRepair(detail: detail)
         case .writeFailed(let detail): StitchServiceError.writeFailed(detail: detail)
+        case .alreadyExists: StitchServiceError.alreadyExists
+        case .planning(let failure):
+            switch failure {
+            case .insufficientInput: SourcePlanningError.insufficientInput
+            case .invalidInput: SourcePlanningError.invalidInput
+            case .disconnected: SourcePlanningError.disconnected
+            // Rust never reports a save failure as planning; if it does, it is a defect.
+            case .saving: StitchServiceError.unexpected(detail: "planning failed with saving")
+            }
         // Swift only ever sends `UUID.uuidString`, so Rust rejecting an id is a defect here.
         case .invalidArgument(let detail): StitchServiceError.unexpected(detail: "invalid argument: \(detail)")
         case .unexpected(let detail): StitchServiceError.unexpected(detail: detail)
@@ -214,7 +371,69 @@ nonisolated struct RustStitchService: StitchServicing {
         return exact
     }
 
+    private static func bridgeSet(_ set: NewSourceSet) throws -> BridgeNewSourceSet {
+        BridgeNewSourceSet(
+            id: set.id.uuidString, stitchId: set.stitchID.uuidString,
+            createdAt: set.createdAt.formatted(Date.ISO8601FormatStyle()),
+            origin: bridged(set.origin), endedEarly: set.endedEarly,
+            colorSpaceName: set.colorSpaceName, iccProfile: set.iccProfile,
+            frames: try set.frames.map { frame in
+                guard let width = UInt32(exactly: frame.width), let height = UInt32(exactly: frame.height) else {
+                    throw SourcePlanningError.invalidInput
+                }
+                return BridgeSourceFrame(id: frame.id.uuidString, filename: frame.filename, width: width,
+                                         height: height, matchingFilename: frame.matchingFilename)
+            }
+        )
+    }
+
+    private static func bridged(_ origin: SourceOrigin) -> BridgeOrigin {
+        switch origin {
+        case .photos: .photos
+        case .video: .video
+        case .broadcast: .broadcast
+        }
+    }
+
     // MARK: - Rust → Swift
+
+    private static func source(_ set: BridgeSourceSet) throws -> SavedSourceImages {
+        let origin: SourceOrigin = switch set.origin {
+        case .photos: .photos
+        case .video: .video
+        case .broadcast: .broadcast
+        }
+        let status: SourceStatus = switch set.status {
+        case .ready: .ready
+        case .failed(let failure):
+            switch failure {
+            case .insufficientInput: .failed(.insufficientInput)
+            case .invalidInput: .failed(.invalidInput)
+            case .disconnected: .failed(.disconnected)
+            case .saving: .failed(.saving)
+            }
+        }
+        return SavedSourceImages(
+            id: try uuid(set.id, "set id"),
+            destinationID: try uuid(set.stitchId, "set stitch id"),
+            createdAt: try date(set.createdAt),
+            origin: origin,
+            endedEarly: set.endedEarly,
+            keyframes: try set.frames.enumerated().map { index, frame in
+                Keyframe(id: try uuid(frame.id, "frame id"), filename: frame.filename,
+                         pixelWidth: Int(frame.width), pixelHeight: Int(frame.height), index: index)
+            },
+            colorSpaceName: set.colorSpaceName,
+            status: status
+        )
+    }
+
+    private static func item(_ item: BridgeItemId) throws -> LibraryItemID {
+        switch item {
+        case .stitch(let id): .stitch(try uuid(id, "stitch id"))
+        case .sourceSet(let id): .source(try uuid(id, "set id"))
+        }
+    }
 
     private static func opened(_ snapshot: BridgeStitchSnapshot) throws -> OpenedStitch {
         OpenedStitch(session: try session(snapshot.stitch),

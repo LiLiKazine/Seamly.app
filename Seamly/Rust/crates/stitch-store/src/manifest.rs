@@ -1,4 +1,6 @@
-//! The `manifest.json` codec shared with Swift's `StitchSession` Codable.
+//! The `manifest.json` codec. Rust is the only writer of the app store; it keeps the encoding of
+//! Swift's `StitchSession` Codable, which the extension still writes into the App Group and the
+//! app's tests still use to seed Stitches.
 //!
 //! Swift writes with `JSONEncoder` (`.sortedKeys`, `.iso8601` dates) and this module reads and
 //! writes the same field set under the same names:
@@ -12,7 +14,7 @@
 //! - an unknown key at any level is rejected (`deny_unknown_fields`), because a save rewrites
 //!   the whole manifest from these DTOs: a field Swift added and this codec did not would be
 //!   silently dropped on every repair. Change `StitchSession`'s Codable and this module together,
-//!   and regenerate the golden (`SharedManifestContractTests`);
+//!   and the fixture `tests/fixtures/manifest.json` with them;
 //! - `keyframeChrome` is written sorted by uppercase frame id, and UUIDs are written uppercase;
 //! - `createdAt` is kept as the original string, checked only for Swift's ISO-8601 shape;
 //! - chrome ownership and confidence are validated on both decode and encode.

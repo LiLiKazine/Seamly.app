@@ -1,4 +1,5 @@
-//! Saved-Stitch operations for the app: open a Stitch and apply a guided-repair batch.
+//! The app store's operations for Swift: adopt a Source image set, stitch it, list the library,
+//! delete, open a Stitch and apply a guided-repair batch. Rust writes every record.
 //!
 //! Every value crosses as a plain binding record; ids and the revision cross as strings
 //! (uppercase UUIDs, lowercase SHA-256 hex). The store and domain types stay free of BoltFFI.
@@ -11,14 +12,20 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use stitch_core::{
-    BarAnswer, BarRepair, CaptureOrientation, FrameId, JoinAnswer, JoinRepair, RepairBatch,
-    RepairableJoin, SavedStitch, StitchId, StitchStatus,
+    BarAnswer, BarRepair, CaptureOrientation, FrameId, JoinAnswer, JoinRepair, PlanError,
+    RepairBatch, RepairableJoin, SavedStitch, Seam, SourceSetId, StitchId, StitchStatus,
 };
-use stitch_store::{StitchRepository, StitchRevision, StitchSnapshot, StoreError};
+use stitch_store::{
+    ItemId, Library, LibraryEntry, NewSourceSet, Origin, SourceFailure, SourceFrame,
+    SourceSetRecord, SourceSetStatus, StitchRepository, StitchRevision, StitchSnapshot, StoreError,
+};
 
 // Saves and opens get their own FIFO thread, so a long photo plan never delays a save. One
 // thread also keeps storage I/O off the generated await's polling thread.
 static WORKER: Worker = Worker::new("stitch-store");
+// A delete waits for any stitch of the same set, which can take seconds; on its own thread it
+// never holds up an open or a save of something else.
+static DELETE_WORKER: Worker = Worker::new("stitch-store-delete");
 
 #[data]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +162,100 @@ pub struct BridgeRepairBatch {
     pub bars: Vec<BridgeBarRepair>,
 }
 
+#[data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeOrigin {
+    Photos,
+    Video,
+    Broadcast,
+}
+
+/// One frame of a Source image set, in source order.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeSourceFrame {
+    pub id: String,
+    pub filename: String,
+    pub width: u32,
+    pub height: u32,
+    /// An sRGB copy only planning reads, for a set that is not sRGB.
+    pub matching_filename: Option<String>,
+}
+
+/// What Swift hands over with a staged folder of frame files.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeNewSourceSet {
+    pub id: String,
+    pub stitch_id: String,
+    /// ISO-8601, as Swift's `JSONEncoder.DateEncodingStrategy.iso8601` writes it.
+    pub created_at: String,
+    pub origin: BridgeOrigin,
+    pub ended_early: bool,
+    pub color_space_name: Option<String>,
+    pub icc_profile: Vec<u8>,
+    pub frames: Vec<BridgeSourceFrame>,
+}
+
+#[data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeSourceFailure {
+    InsufficientInput,
+    InvalidInput,
+    Disconnected,
+    Saving,
+}
+
+#[data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeSourceStatus {
+    Ready,
+    Failed { failure: BridgeSourceFailure },
+}
+
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeSourceSet {
+    pub id: String,
+    pub stitch_id: String,
+    pub created_at: String,
+    pub origin: BridgeOrigin,
+    pub ended_early: bool,
+    pub color_space_name: Option<String>,
+    pub frames: Vec<BridgeSourceFrame>,
+    pub status: BridgeSourceStatus,
+}
+
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BridgeItemId {
+    Stitch { id: String },
+    SourceSet { id: String },
+}
+
+#[data]
+#[derive(Clone, Debug, PartialEq)]
+pub enum BridgeLibraryEntry {
+    Stitch { snapshot: BridgeStitchSnapshot },
+    SourceSet { set: BridgeSourceSet },
+}
+
+/// An item that is in the store but could not be read. `detail` is for logs.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeUnreadableItem {
+    pub item: BridgeItemId,
+    pub detail: String,
+}
+
+/// Newest first; on a tie, a Stitch before a set.
+#[data]
+#[derive(Clone, Debug, PartialEq)]
+pub struct BridgeLibrary {
+    pub entries: Vec<BridgeLibraryEntry>,
+    pub unreadable: Vec<BridgeUnreadableItem>,
+}
+
 /// `detail` is diagnostic text for logs, never for display.
 #[error]
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +287,12 @@ pub enum BridgeStitchError {
     },
     /// Cancelled before the manifest was replaced; nothing was saved.
     Cancelled,
+    /// Planning refused the Source image set, which records the same failure. Never `Saving`.
+    Planning {
+        failure: BridgeSourceFailure,
+    },
+    /// The set, or the Stitch it would become, is already in the store.
+    AlreadyExists,
     Unexpected {
         detail: String,
     },
@@ -254,6 +361,98 @@ impl StitchStoreRequest {
         batch: BridgeRepairBatch,
     ) -> Result<BridgeStitchSnapshot, BridgeStitchError> {
         repair(self, id, revision, batch, || {}).await
+    }
+
+    /// Makes `staging`, a folder of frame files inside the app container, a Source image set.
+    pub async fn adopt_source_set(
+        &self,
+        staging: String,
+        set: BridgeNewSourceSet,
+    ) -> Result<BridgeSourceSet, BridgeStitchError> {
+        let set = new_source_set(set)?;
+        let repository = self.repository.clone();
+        WORKER
+            .run(move || {
+                repository
+                    .adopt_source_set(PathBuf::from(staging), set)
+                    .map(source_set)
+                    .map_err(store_error)
+            })
+            .await
+            .map_err(worker_unavailable)?
+    }
+
+    /// Plans a set, saves the Stitch it becomes and removes the set. `Cancelled` means nothing
+    /// was saved; once the Stitch is saved it is returned, even if cancellation came after.
+    /// Runs on the planning thread, so it never delays an open or a save.
+    pub async fn stitch_source(
+        &self,
+        id: String,
+    ) -> Result<BridgeStitchSnapshot, BridgeStitchError> {
+        let id = parse_id::<SourceSetId>(&id)?;
+        let repository = self.repository.clone();
+        let cancelled = self.cancelled.clone();
+        if cancelled.load(Ordering::Acquire) {
+            return Err(BridgeStitchError::Cancelled);
+        }
+        crate::planning_worker::WORKER
+            .run(move || {
+                repository
+                    .stitch_source(id, || cancelled.load(Ordering::Acquire))
+                    .map(snapshot)
+                    .map_err(store_error)
+            })
+            .await
+            .map_err(worker_unavailable)?
+    }
+
+    /// Every Stitch and set, read on the calling thread. Never writes, except to finish a set
+    /// whose Stitch an interruption left saved.
+    pub fn list_library(&self) -> Result<BridgeLibrary, BridgeStitchError> {
+        self.repository
+            .list_library()
+            .map(library)
+            .map_err(store_error)
+    }
+
+    /// Deletes a Stitch or a set after any save or stitch of it ends. Already gone is success.
+    pub async fn delete(&self, item: BridgeItemId) -> Result<(), BridgeStitchError> {
+        let item = item_id(item)?;
+        let repository = self.repository.clone();
+        DELETE_WORKER
+            .run(move || repository.delete(item).map_err(store_error))
+            .await
+            .map_err(worker_unavailable)?
+    }
+
+    /// For the app's `#if DEBUG` seed only: saves `source` as its Stitch with exactly these
+    /// seams. Compiled into every build, because one package serves both app configurations.
+    pub async fn debug_publish_stitch(
+        &self,
+        source: String,
+        seams: Vec<BridgeSeam>,
+    ) -> Result<BridgeStitchSnapshot, BridgeStitchError> {
+        let id = parse_id::<SourceSetId>(&source)?;
+        let seams = seams
+            .into_iter()
+            .map(|seam| Seam {
+                from_index: seam.from_index,
+                provisional_dy: seam.provisional_dy,
+                provisional_dx: seam.provisional_dx,
+                confidence: seam.confidence,
+                is_low_confidence: seam.is_low_confidence,
+            })
+            .collect();
+        let repository = self.repository.clone();
+        WORKER
+            .run(move || {
+                repository
+                    .debug_publish_source(id, seams)
+                    .map(snapshot)
+                    .map_err(store_error)
+            })
+            .await
+            .map_err(worker_unavailable)?
     }
 }
 
@@ -365,13 +564,16 @@ fn store_error(error: StoreError) -> BridgeStitchError {
         StoreError::SourceSetUnreadable { .. } => BridgeStitchError::Unreadable {
             detail: error.to_string(),
         },
-        StoreError::InvalidSourceSet(_) | StoreError::AlreadyExists(_) => {
-            BridgeStitchError::InvalidArgument {
-                detail: error.to_string(),
-            }
-        }
-        StoreError::Planning(_) => BridgeStitchError::Unexpected {
+        StoreError::InvalidSourceSet(_) => BridgeStitchError::InvalidArgument {
             detail: error.to_string(),
+        },
+        StoreError::AlreadyExists(_) => BridgeStitchError::AlreadyExists,
+        StoreError::Planning(plan) => BridgeStitchError::Planning {
+            failure: match plan {
+                PlanError::InsufficientInputs => BridgeSourceFailure::InsufficientInput,
+                PlanError::InvalidInputs => BridgeSourceFailure::InvalidInput,
+                PlanError::DisconnectedSet => BridgeSourceFailure::Disconnected,
+            },
         },
         StoreError::Io { .. } => BridgeStitchError::WriteFailed {
             detail: error.to_string(),
@@ -455,6 +657,111 @@ fn saved_stitch(stitch: SavedStitch) -> BridgeSavedStitch {
     }
 }
 
+fn new_source_set(set: BridgeNewSourceSet) -> Result<NewSourceSet, BridgeStitchError> {
+    Ok(NewSourceSet {
+        id: parse_id(&set.id)?,
+        stitch_id: parse_id(&set.stitch_id)?,
+        created_at: set.created_at,
+        origin: match set.origin {
+            BridgeOrigin::Photos => Origin::Photos,
+            BridgeOrigin::Video => Origin::Video,
+            BridgeOrigin::Broadcast => Origin::Broadcast,
+        },
+        ended_early: set.ended_early,
+        color_space_name: set.color_space_name,
+        icc_profile: set.icc_profile,
+        frames: set
+            .frames
+            .into_iter()
+            .map(|frame| {
+                Ok(SourceFrame {
+                    id: parse_id(&frame.id)?,
+                    filename: frame.filename,
+                    width: frame.width,
+                    height: frame.height,
+                    matching_filename: frame.matching_filename,
+                })
+            })
+            .collect::<Result<_, BridgeStitchError>>()?,
+    })
+}
+
+fn source_set(record: SourceSetRecord) -> BridgeSourceSet {
+    BridgeSourceSet {
+        id: record.id.to_string(),
+        stitch_id: record.stitch_id.to_string(),
+        created_at: record.created_at,
+        origin: match record.origin {
+            Origin::Photos => BridgeOrigin::Photos,
+            Origin::Video => BridgeOrigin::Video,
+            Origin::Broadcast => BridgeOrigin::Broadcast,
+        },
+        ended_early: record.ended_early,
+        color_space_name: record.color_space_name,
+        frames: record
+            .frames
+            .into_iter()
+            .map(|frame| BridgeSourceFrame {
+                id: frame.id.to_string(),
+                filename: frame.filename,
+                width: frame.width,
+                height: frame.height,
+                matching_filename: frame.matching_filename,
+            })
+            .collect(),
+        status: match record.status {
+            SourceSetStatus::Ready => BridgeSourceStatus::Ready,
+            SourceSetStatus::Failed(failure) => BridgeSourceStatus::Failed {
+                failure: match failure {
+                    SourceFailure::InsufficientInput => BridgeSourceFailure::InsufficientInput,
+                    SourceFailure::InvalidInput => BridgeSourceFailure::InvalidInput,
+                    SourceFailure::Disconnected => BridgeSourceFailure::Disconnected,
+                    SourceFailure::Saving => BridgeSourceFailure::Saving,
+                },
+            },
+        },
+    }
+}
+
+fn bridge_item(item: ItemId) -> BridgeItemId {
+    match item {
+        ItemId::Stitch(id) => BridgeItemId::Stitch { id: id.to_string() },
+        ItemId::SourceSet(id) => BridgeItemId::SourceSet { id: id.to_string() },
+    }
+}
+
+fn item_id(item: BridgeItemId) -> Result<ItemId, BridgeStitchError> {
+    Ok(match item {
+        BridgeItemId::Stitch { id } => ItemId::Stitch(parse_id(&id)?),
+        BridgeItemId::SourceSet { id } => ItemId::SourceSet(parse_id(&id)?),
+    })
+}
+
+fn library(library: Library) -> BridgeLibrary {
+    BridgeLibrary {
+        entries: library
+            .entries
+            .into_iter()
+            .map(|entry| match entry {
+                LibraryEntry::Stitch(stitch) => BridgeLibraryEntry::Stitch {
+                    snapshot: snapshot(stitch),
+                },
+                LibraryEntry::SourceSet(record) => BridgeLibraryEntry::SourceSet {
+                    set: source_set(record),
+                },
+            })
+            .collect(),
+        unreadable: library
+            .unreadable
+            .into_iter()
+            .map(|(item, error)| BridgeUnreadableItem {
+                item: bridge_item(item),
+                detail: error.to_string(),
+            })
+            .collect(),
+    }
+}
+
 fn join(join: RepairableJoin) -> BridgeRepairableJoin {
     BridgeRepairableJoin {
         from_index: join.from_index,
@@ -481,9 +788,9 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    /// Real `SessionStore.writeManifest` output, shared with stitch-store's contract tests.
-    const SWIFT_MANIFEST: &[u8] =
-        include_bytes!("../../stitch-store/tests/fixtures/swift-manifest.json");
+    /// The manifest fixture stitch-store's tests use.
+    const MANIFEST_FIXTURE: &[u8] =
+        include_bytes!("../../stitch-store/tests/fixtures/manifest.json");
     const STITCH: &str = "5A1C0E2D-3B4F-4A6B-8C7D-9E0F1A2B3C4D";
     const UPPER: &str = "1A2B3C4D-5E6F-4071-8293-A4B5C6D7E8F9";
     const LOWER: &str = "8F9EADBC-CBDA-4E1F-9A0B-1C2D3E4F5A6B";
@@ -504,7 +811,7 @@ mod tests {
             ));
             let container = Self(path);
             fs::create_dir_all(container.folder()).unwrap();
-            fs::write(container.manifest(), SWIFT_MANIFEST).unwrap();
+            fs::write(container.manifest(), MANIFEST_FIXTURE).unwrap();
             container
         }
 
@@ -622,7 +929,7 @@ mod tests {
             confirm_flagged_join(),
         ));
         assert_eq!(result, Err(BridgeStitchError::Cancelled));
-        assert_eq!(fs::read(container.manifest()).unwrap(), SWIFT_MANIFEST);
+        assert_eq!(fs::read(container.manifest()).unwrap(), MANIFEST_FIXTURE);
     }
 
     #[test]
@@ -750,5 +1057,145 @@ mod tests {
         open(&container);
         release.send(()).unwrap();
         photo.join().unwrap().unwrap();
+    }
+
+    /// A noise page cut into 32 × 96 frames `rows` down; 55 rows apart they chain, 400 apart
+    /// they share nothing.
+    fn stage_frames(container: &Container, name: &str, rows: &[usize]) -> Vec<BridgeSourceFrame> {
+        let staging = container.0.join(name);
+        fs::create_dir_all(&staging).unwrap();
+        rows.iter()
+            .enumerate()
+            .map(|(i, &first)| {
+                let mut data = Vec::new();
+                for y in first..first + 96 {
+                    for x in 0..32u32 {
+                        let mut v = (y as u32) * 32 + x;
+                        v = (v ^ (v >> 16)).wrapping_mul(0x45d9f3b);
+                        v = (v ^ (v >> 16)).wrapping_mul(0x45d9f3b);
+                        let luma = (v ^ (v >> 16)) as u8;
+                        data.extend([luma, luma, luma, 255]);
+                    }
+                }
+                let filename = format!("kf-{i:04}.bgra");
+                fs::write(staging.join(&filename), data).unwrap();
+                BridgeSourceFrame {
+                    id: format!("F0000000-0000-4000-8000-0000000000{:02X}", i + 1),
+                    filename,
+                    width: 32,
+                    height: 96,
+                    matching_filename: None,
+                }
+            })
+            .collect()
+    }
+
+    fn new_set(n: u8, created_at: &str, frames: Vec<BridgeSourceFrame>) -> BridgeNewSourceSet {
+        BridgeNewSourceSet {
+            id: format!("5E000000-0000-4000-8000-0000000000{n:02X}"),
+            stitch_id: format!("57000000-0000-4000-8000-0000000000{n:02X}"),
+            created_at: created_at.into(),
+            origin: BridgeOrigin::Video,
+            ended_early: false,
+            color_space_name: Some("kCGColorSpaceSRGB".into()),
+            icc_profile: vec![1, 2, 3],
+            frames,
+        }
+    }
+
+    #[test]
+    fn sets_are_adopted_stitched_listed_and_deleted_through_the_bridge() {
+        let container = Container::with_swift_manifest();
+        let request = container.request();
+        let staging = container.0.join("good").to_string_lossy().into_owned();
+        let frames = stage_frames(&container, "good", &[0, 55]);
+        let set = futures_executor::block_on(
+            request.adopt_source_set(staging, new_set(1, "2026-12-08T12:00:00Z", frames)),
+        )
+        .unwrap();
+        assert_eq!(set.status, BridgeSourceStatus::Ready);
+
+        let library = request.list_library().unwrap();
+        assert!(library.unreadable.is_empty());
+        assert!(matches!(
+            &library.entries[..],
+            [BridgeLibraryEntry::SourceSet { set: listed }, BridgeLibraryEntry::Stitch { .. }]
+                if *listed == set
+        ));
+
+        let stitched = futures_executor::block_on(request.stitch_source(set.id.clone())).unwrap();
+        assert_eq!(stitched.stitch.id, set.stitch_id);
+        assert_eq!(stitched.stitch.seams[0].provisional_dy, 55);
+
+        // A disconnected set fails as planning, and lists with the failure recorded.
+        let staging = container.0.join("bad").to_string_lossy().into_owned();
+        let frames = stage_frames(&container, "bad", &[0, 400]);
+        let bad = futures_executor::block_on(
+            request.adopt_source_set(staging, new_set(2, "2026-12-08T13:00:00Z", frames)),
+        )
+        .unwrap();
+        assert_eq!(
+            futures_executor::block_on(request.stitch_source(bad.id.clone())),
+            Err(BridgeStitchError::Planning {
+                failure: BridgeSourceFailure::Disconnected
+            })
+        );
+        let library = request.list_library().unwrap();
+        let ids: Vec<_> = library
+            .entries
+            .iter()
+            .map(|entry| match entry {
+                BridgeLibraryEntry::Stitch { snapshot } => snapshot.stitch.id.clone(),
+                BridgeLibraryEntry::SourceSet { set } => set.id.clone(),
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            [bad.id.clone(), set.stitch_id.clone(), STITCH.to_owned()]
+        );
+        let BridgeLibraryEntry::SourceSet { set: failed } = &library.entries[0] else {
+            panic!("expected the failed set first");
+        };
+        assert_eq!(
+            failed.status,
+            BridgeSourceStatus::Failed {
+                failure: BridgeSourceFailure::Disconnected
+            }
+        );
+
+        for item in [
+            BridgeItemId::SourceSet { id: bad.id },
+            BridgeItemId::Stitch {
+                id: set.stitch_id.clone(),
+            },
+        ] {
+            futures_executor::block_on(request.delete(item.clone())).unwrap();
+            // Already gone is what was asked for.
+            futures_executor::block_on(request.delete(item)).unwrap();
+        }
+        assert_eq!(request.list_library().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn debug_publish_saves_the_seams_it_is_given() {
+        let container = Container::with_swift_manifest();
+        let request = container.request();
+        let staging = container.0.join("seed").to_string_lossy().into_owned();
+        let frames = stage_frames(&container, "seed", &[0, 55]);
+        let set = futures_executor::block_on(
+            request.adopt_source_set(staging, new_set(3, "2026-12-08T12:00:00Z", frames)),
+        )
+        .unwrap();
+        let seam = BridgeSeam {
+            from_index: 0,
+            provisional_dy: 70,
+            provisional_dx: 0,
+            confidence: 0.2,
+            is_low_confidence: true,
+        };
+        let saved =
+            futures_executor::block_on(request.debug_publish_stitch(set.id, vec![seam])).unwrap();
+        assert_eq!(saved.stitch.seams, [seam]);
+        assert!(saved.joins[0].is_low_confidence);
     }
 }

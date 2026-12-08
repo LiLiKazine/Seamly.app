@@ -65,7 +65,7 @@ struct CaptureModelRegressionTests {
             id: arrivingID, createdAt: Date(), status: .complete, deviceScale: 1,
             orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String
         )
-        let bigImages = MediaImportTests.slices(count: 6, width: 600, sliceH: 2000, dy: 1400)
+        let bigImages = SourceImportTests.slices(count: 6, width: 600, sliceH: 2000, dy: 1400)
         for (i, image) in bigImages.enumerated() {
             let name = String(format: "kf-%04d.bgra", i)
             try KeyframeIO.writeRaw(image, to: arrivingFolder.appendingPathComponent(name))
@@ -77,7 +77,7 @@ struct CaptureModelRegressionTests {
         // `importPhotos`) picks up *both* stray sessions now sitting on disk — the failed one
         // and the large one just seeded above — marking each `.processing` without assembling
         // either; only this call's own new id gets `assemble(..., announce: true)`.
-        await model.importPhotos(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140))
+        await model.importPhotos(SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140))
 
         // Confirm the premise this test guards against actually holds, so the assertions below
         // are meaningful and not vacuous: the second seeded session really is sitting there
@@ -160,7 +160,7 @@ struct CaptureModelRegressionTests {
         }
 
         // An unrelated import: a different capture entirely, which never touches the failed one.
-        await model.importPhotos(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140))
+        await model.importPhotos(SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140))
 
         let after = try #require(model.captures.first { $0.id == failingID })
         #expect(after.phase == failedPhase, "an unrelated import relabelled a failed capture")
@@ -181,7 +181,7 @@ struct CaptureModelRegressionTests {
         try fm.createDirectory(at: appContainer, withIntermediateDirectories: true)
 
         let groupStore = SessionStore(containerURL: groupContainer)
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let images = SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
 
         func seed(id: UUID, createdAt: Date) throws {
             let folder = try groupStore.createFolder(for: id)
@@ -226,7 +226,7 @@ struct CaptureModelRegressionTests {
 
         let model = CaptureModel(appContainer: app, groupContainer: nil)
         // A single photo: staging rejects fewer than two as insufficient input.
-        let single = MediaImportTests.slices(count: 1, width: 120, sliceH: 360, dy: 140)
+        let single = SourceImportTests.slices(count: 1, width: 120, sliceH: 360, dy: 140)
 
         await model.importPhotos(single)
         #expect(model.lastPickupWasEmpty == true)
@@ -297,7 +297,7 @@ struct CaptureModelRegressionTests {
             id: sessionID, createdAt: Date(), status: .complete, deviceScale: 1,
             orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String
         )
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let images = SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         for (i, image) in images.enumerated() {
             let name = String(format: "kf-%04d.bgra", i)
             try KeyframeIO.writeRaw(image, to: folder.appendingPathComponent(name))
@@ -325,16 +325,17 @@ struct CaptureModelRegressionTests {
     // MARK: Home opens on the newest item, of either kind
 
     @Test func newestItemIsAFailedSourceSetWhenItIsNewer() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let planner = SwitchablePlanner(connected: true)
-        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        // Saved dates are whole seconds, so the later import is dated a moment on.
+        let later = Date().addingTimeInterval(5)
+        let model = CaptureModel(appContainer: root.url, groupContainer: nil, stageSource: { store, images, origin in
+            try await store.stage(images, origin: origin, createdAt: origin == .photos ? later : Date())
+        })
 
-        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .video)
+        await model.importFrames(SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .video)
         let stitch = try #require(model.captures.first)
-        await planner.set(connected: false)
-        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        await model.importFrames(TestFrames.unrelated(count: 3), origin: .photos)
         let set = try #require(model.sources.first)
 
         #expect(model.newestItem?.id == set.id)
@@ -347,17 +348,16 @@ struct CaptureModelRegressionTests {
     }
 
     @Test func newestItemIsTheStitchOnceTheSetIsStitched() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let planner = SwitchablePlanner(connected: false)
-        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        let service = HeldStitchService(container: root.url)
+        service.failNextStitchSource(with: StitchServiceError.unexpected(detail: "test"))
+        let model = CaptureModel(appContainer: root.url, groupContainer: nil, stitchService: service)
 
-        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        await model.importFrames(SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
         let set = try #require(model.sources.first)
         #expect(model.newestItem?.id == set.id)
 
-        await planner.set(connected: true)
         let stitchID = try #require(await model.retrySource(sourceID: set.id))
 
         #expect(model.sources.isEmpty)
@@ -369,40 +369,20 @@ struct CaptureModelRegressionTests {
     }
 
     @Test func deletingASourceSetRemovesItFromDiskAndHome() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: SwitchablePlanner(connected: false))
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        let model = CaptureModel(appContainer: root.url, groupContainer: nil)
 
-        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        await model.importFrames(TestFrames.unrelated(count: 3), origin: .photos)
         let set = try #require(model.sources.first)
         await model.deleteSource(set.id)
 
         #expect(model.sources.isEmpty)
         #expect(model.newestItem == nil)
-        let relaunched = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: SwitchablePlanner(connected: false))
+        let relaunched = CaptureModel(appContainer: root.url, groupContainer: nil)
         await relaunched.refresh()
         #expect(relaunched.sources.isEmpty)
-    }
-}
-
-/// Plans a three-frame chain while connected; reports a disconnected set otherwise.
-private actor SwitchablePlanner: SourcePlanning {
-    private var connected: Bool
-
-    init(connected: Bool) { self.connected = connected }
-
-    func set(connected: Bool) { self.connected = connected }
-
-    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
-        guard connected else { throw SourcePlanningError.disconnected }
-        return FrozenSourcePlan(
-            orderedInputIndices: Array(inputs.indices),
-            seams: (0..<(inputs.count - 1)).map {
-                SourcePlanSeam(fromIndex: $0, dx: 0, dy: 140, confidence: 0.9, isLowConfidence: false)
-            },
-            automaticBars: [],
-            orderAssumed: false
-        )
+        let folder = root.url.appendingPathComponent("source-images/\(set.id.uuidString)")
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
     }
 }

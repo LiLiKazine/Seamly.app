@@ -213,6 +213,9 @@ nonisolated extension CaptureCondition {
             "These answers no longer fit this capture, so nothing was saved."
         case .writeFailed:
             "Your changes couldn't be saved. Try again."
+        case .alreadyExists:
+            // Only a repeated import can meet this, and the broadcast scan handles it itself.
+            "This capture is already saved."
         case .unexpected:
             "Something went wrong with this capture. Reopen it and try again."
         }

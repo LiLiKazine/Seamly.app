@@ -6,7 +6,7 @@ use std::sync::{
 };
 
 // One FIFO worker per process bounds simultaneous full-resolution image sets.
-static WORKER: Worker = Worker::new("photo-planning");
+pub(crate) static WORKER: Worker = Worker::new("photo-planning");
 
 pub(super) async fn run<T: Send + 'static>(
     cancelled: Arc<AtomicBool>,

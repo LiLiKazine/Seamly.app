@@ -9,8 +9,8 @@ import StitchKit
 /// fresh install where the app's `sessions/` directory does not exist yet.
 @MainActor
 struct BroadcastImportTests {
-    /// A finished, stitchable session in the group container shows up as a capture after refresh —
-    /// this is the "coming back from a broadcast" main flow.
+    /// A finished session whose frames cannot be read is never dropped: it stays in the App Group
+    /// and the scan says so.
     @Test func finishedBroadcastSessionAppearsAfterRefresh() async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -22,8 +22,8 @@ struct BroadcastImportTests {
         try fm.createDirectory(at: appContainer, withIntermediateDirectories: true)
 
         // Extension side: a finished session with two keyframes (stitchable) sitting in the
-        // group. No real pixel bytes behind the keyframe filenames, so planning cannot read them:
-        // the broadcast still appears — as a failed Source image set, never silently dropped.
+        // group. No real pixel bytes behind the keyframe filenames, so it cannot become a set:
+        // the broadcast is kept where it is and the person is told, never silently dropped.
         let sessionID = UUID()
         let groupStore = SessionStore(containerURL: groupContainer)
         var session = StitchSession(
@@ -39,9 +39,9 @@ struct BroadcastImportTests {
         let model = CaptureModel(appContainer: appContainer, groupContainer: groupContainer)
         await model.refresh()
 
-        let set = try #require(model.sources.first { $0.destinationID == sessionID })
-        #expect(set.origin == .broadcast)
-        #expect(set.status == .failed(.invalidInput))
+        #expect(model.importError == CaptureCondition.sourceMessage(for: .invalidInput, origin: .broadcast))
+        #expect(fm.fileExists(atPath: groupStore.manifestURL(in: groupStore.folder(for: sessionID)).path))
+        #expect(model.sources.isEmpty)
         #expect(model.captures.isEmpty)
     }
 
@@ -68,7 +68,7 @@ struct BroadcastImportTests {
             id: sessionID, createdAt: Date(), status: .complete, deviceScale: 1,
             orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String
         )
-        let images = MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
+        let images = SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         for (i, image) in images.enumerated() {
             let name = String(format: "kf-%04d.bgra", i)
             try KeyframeIO.writeRaw(image, to: folder.appendingPathComponent(name))

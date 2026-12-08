@@ -110,19 +110,20 @@ final class CaptureModel {
     private var arrivalAssemblyCount = 0
     var isAssemblingNewArrival: Bool { arrivalAssemblyCount > 0 }
 
-    private let appStore: SessionStore
+    /// The app's own container. Rust owns everything in it: Stitches under `sessions/<id>/`,
+    /// sets under `source-images/<id>/`. Swift only stages frames under `staging/`.
+    private let appContainer: URL
     private let sourceStore: SourceImageStore
-    private let sourceImportWorkflow: SourceImportWorkflow
     private let stageSource: @Sendable (SourceImageStore, [CGImage], SourceOrigin) async throws -> SavedSourceImages
     private var importAttemptID: UUID?
     private let groupStore: SessionStore?
     private let groupContainer: URL?
     private let diag: Diagnostics
-    /// Rust's saved-Stitch use cases. Every call goes through `coordinator`'s gate.
+    /// The app store: Rust lists, saves, stitches, repairs and deletes every item, and serialises
+    /// each item's saves and deletes across every window.
     private let stitchService: any StitchServicing
-    /// Shared with every other `CaptureModel` (window) on this app store; see
-    /// `StitchStoreCoordinator`.
-    private let coordinator: StitchStoreCoordinator
+    /// Opens and repairs of one Stitch in this window, oldest first; see `inOrder(_:_:)`.
+    private var stitchQueue: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     /// Composites a session and downscales it to its display proxy, off the main actor.
     private let renderPreview: @Sendable (StitchSession, URL) async throws -> CGImage
     /// Guards `refresh()` against overlapping scans — see `refresh()`.
@@ -132,24 +133,23 @@ final class CaptureModel {
     init(
         appContainer: URL = CaptureModel.appContainerURL(),
         groupContainer: URL? = AppGroup.containerURL,
-        sourcePlanner: any SourcePlanning = RustSourcePlanner(),
         stageSource: @escaping @Sendable (SourceImageStore, [CGImage], SourceOrigin) async throws -> SavedSourceImages = { store, images, origin in
-            try await Task.detached { try store.stage(images, origin: origin) }.value
+            try await store.stage(images, origin: origin)
         },
         stitchService: (any StitchServicing)? = nil,
         renderPreview: @escaping @Sendable (StitchSession, URL) async throws -> CGImage = CaptureModel.renderPreview
     ) {
         let diagnostics = Diagnostics(containerURL: groupContainer, category: .app)
-        let sourceStore = SourceImageStore(containerURL: appContainer, diagnostics: diagnostics)
-        self.appStore = SessionStore(containerURL: appContainer)
-        self.sourceStore = sourceStore
-        self.sourceImportWorkflow = SourceImportWorkflow(sourceStore: sourceStore, planner: sourcePlanner)
+        let service = stitchService ?? RustStitchService(appContainer: appContainer)
+        self.appContainer = appContainer
+        self.sourceStore = SourceImageStore(containerURL: appContainer, service: service, diagnostics: diagnostics)
         self.stageSource = stageSource
+        // The App Group is the extension's store, in its own format; the app only reads it and
+        // removes what it has adopted.
         self.groupStore = groupContainer.map { SessionStore(containerURL: $0) }
         self.groupContainer = groupContainer
         self.diag = diagnostics
-        self.stitchService = stitchService ?? RustStitchService(appContainer: appContainer)
-        self.coordinator = StitchStoreCoordinator.shared(forAppContainer: appContainer)
+        self.stitchService = service
         self.renderPreview = renderPreview
     }
 
@@ -166,7 +166,7 @@ final class CaptureModel {
         do {
             try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         } catch {
-            // Non-fatal: SessionStore recreates this lazily on the first write. Log so a
+            // Non-fatal: Rust and the staging writer create their folders on first write. Log so a
             // genuinely unwritable Application Support (rare) is diagnosable, not silent.
             print("Seamly: could not create app container: \(error)")
         }
@@ -198,6 +198,7 @@ final class CaptureModel {
 
     private func performRefresh() async {
         diag.log("refresh: begin (group=\(groupContainer != nil ? "resolved" : "NIL"))")
+        sourceStore.sweepStaging()
         let imported = await importFromGroup()
         // Only ever *raise* this — never clear it. `consumeLastPickupWasEmpty()` is the only
         // place that clears it now. The coalescing loop in `refresh()` guarantees a second pass
@@ -206,6 +207,10 @@ final class CaptureModel {
         // and would otherwise compute `false`), so an unconditional assignment here would
         // deterministically overwrite a still-unconsumed `true` before the shell ever saw it.
         if imported.sawEmpty { lastPickupWasEmpty = true }
+        if imported.sawUnadoptable {
+            // The broadcast stays in the App Group, untouched, and the raw error is logged.
+            importError = CaptureCondition.sourceMessage(for: .invalidInput, origin: .broadcast)
+        }
         reload()
         // Oldest first, so the newest arrival is the last to claim `pendingResult`.
         for adopted in imported.newArrivals.sorted(by: { $0.createdAt < $1.createdAt }) {
@@ -262,7 +267,7 @@ final class CaptureModel {
         do {
             try Task.checkCancellation()
             let source = try await stageSource(sourceStore, images, origin)
-            reloadPhotoSources()
+            reload()
             try Task.checkCancellation()
             guard importAttemptID == attemptID else { return }
             importedSourceID = source.id
@@ -293,9 +298,21 @@ final class CaptureModel {
         guard activeSourceIDs.insert(id).inserted else { return nil }
         defer {
             activeSourceIDs.remove(id)
-            reloadPhotoSources()
+            reload()
         }
-        let stitchID = try await sourceImportWorkflow.stitch(sourceID: id)
+        let destination = sources.first { $0.id == id }?.destinationID
+        let stitchID: UUID
+        do {
+            stitchID = try await stitchService.stitchSource(id: id).session.id
+        } catch StitchServiceError.notFound {
+            // Another window stitched this set while this one waited for Rust's lock on it: the
+            // set is gone because its Stitch was saved. That Stitch is this attempt's answer too.
+            reload()
+            guard let destination, captures.contains(where: { $0.id == destination }) else {
+                throw StitchServiceError.notFound
+            }
+            stitchID = destination
+        }
         reload()
         await assemble(stitchID, announce: (announce || importAttempt != nil) && !Task.isCancelled,
                        importAttempt: importAttempt)
@@ -349,6 +366,8 @@ final class CaptureModel {
     private struct GroupImportOutcome: Sendable {
         /// At least one imported session had nothing to stitch.
         var sawEmpty = false
+        /// A finished broadcast could not become a set — Rust refused frames it could not read.
+        var sawUnadoptable = false
         /// Broadcasts adopted as Source image sets this pass, to plan and announce.
         var newArrivals: [SavedSourceImages] = []
     }
@@ -383,16 +402,15 @@ final class CaptureModel {
 
                 do {
                     if session.hasStitchableContent {
-                        if try sourceStore.hasAdopted(broadcastID: session.id) {
-                            try fm.removeItem(at: source)   // already adopted; drop the duplicate
-                            diag.log("import: \(shortID) duplicate dropped (already adopted)")
-                        } else {
-                            // The broadcast becomes a Source image set first, like every import;
-                            // planning it is the caller's next step. The extension's seams and
-                            // bands are never trusted — only its keyframes and capture order.
-                            let adopted = try sourceStore.adoptBroadcast(folder: source, session: session)
+                        // The broadcast becomes a Source image set first, like every import;
+                        // planning it is the caller's next step. The extension's seams and bands
+                        // are never trusted — only its keyframes and capture order.
+                        switch try await sourceStore.adoptBroadcast(folder: source, session: session) {
+                        case .adopted(let adopted):
                             outcome.newArrivals.append(adopted)
                             diag.log("import: \(shortID) ADOPTED as source images \(adopted.id.uuidString.prefix(8))")
+                        case .alreadyAdopted:
+                            diag.log("import: \(shortID) duplicate dropped (already adopted)")
                         }
                     } else {
                         outcome.sawEmpty = true
@@ -403,6 +421,7 @@ final class CaptureModel {
                     // Skip this one session but keep importing the rest; a stuck session that
                     // silently disappears is exactly the failure we're guarding against.
                     diag.log("import: \(shortID) FAILED to import: \(error)")
+                    outcome.sawUnadoptable = true
                 }
             }
             return outcome
@@ -437,20 +456,30 @@ final class CaptureModel {
     /// opening that capture sat on "Putting it together…" forever: no image, no export bar, no
     /// error, and no way out but backgrounding the app. Only `assemble(_:)` sets `.processing`,
     /// immediately before it actually does the work.
+    ///
+    /// Rust lists the store. An item it cannot read is logged and left out; a listing that fails
+    /// outright leaves the Library as it was rather than emptying it.
     private func reload() {
-        let existing = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, $0) })
-        captures = appStore.loadAll().map { session in
-            existing[session.id] ?? Capture(session: session, folder: appStore.folder(for: session.id))
+        let listing: LibraryListing
+        do {
+            listing = try stitchService.listLibrary()
+        } catch {
+            diag.log("library reload FAILED: \(error)")
+            return
         }
-        reloadPhotoSources()
+        for item in listing.unreadable {
+            diag.log("library: \(item.item) unreadable: \(item.detail)")
+        }
+        let existing = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, $0) })
+        captures = listing.stitches.map { opened in
+            existing[opened.session.id] ?? Capture(session: opened.session, folder: stitchFolder(opened.session.id))
+        }
+        sources = listing.sources
     }
 
-    private func reloadPhotoSources() {
-        do {
-            sources = try sourceStore.loadSources()
-        } catch {
-            diag.log("source images reload FAILED: \(error)")
-        }
+    private func stitchFolder(_ id: UUID) -> URL {
+        appContainer.appendingPathComponent("sessions", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
     }
 
     /// Assemble (or re-assemble) one capture's proxy off the main actor. Pass `announce: true`
@@ -591,7 +620,7 @@ final class CaptureModel {
     func sourceFrameThumbnail(_ source: SavedSourceImages, at index: Int, maxPixelWidth: Int) async -> CGImage? {
         let keyframe = source.keyframes[index]
         let url = sourceStore.keyframeURL(keyframe, sourceID: source.id)
-        let colorSpaceName = source.colorSpaceNames[index]
+        let colorSpaceName = source.colorSpaceName
         let result: Result<CGImage, Error> = await Task.detached {
             Result {
                 // No name is KeyframeIO's own default; a name iOS does not know is a defect.
@@ -630,35 +659,33 @@ final class CaptureModel {
 
     private enum ThumbnailError: Error { case context, colorSpace(String) }
 
-    /// Delete a Source image set and its frames. Waits for a stitch attempt on it to end first.
+    /// Delete a Source image set and its frames. Rust waits for a stitch of it, in any window,
+    /// to end first, so a delete never pulls frames out from under a plan; a set stitched
+    /// meanwhile is already gone, which is not a failure.
     func deleteSource(_ id: UUID) async {
         do {
-            try await sourceImportWorkflow.delete(sourceID: id)
+            try await stitchService.delete(.source(id))
         } catch {
             // Still reload, but log: the set will reappear and the user can try again.
             diag.log("delete[source]: \(id.uuidString.prefix(8)) FAILED: \(error)")
         }
-        reloadPhotoSources()
+        reload()
     }
 
-    /// Delete a capture from disk and the list. Waits for any repair or publication of the same
+    /// Delete a capture from disk and the list. Rust waits for any repair or save of the same
     /// Stitch in any window to end first, so a delete and a repair always have one winner: a
     /// repair already under way completes and is then deleted, and a repair that arrives after
-    /// gets `.notFound` — Rust never recreates a deleted Stitch.
+    /// gets `.notFound` — Rust never recreates a deleted Stitch. A Stitch already gone is the
+    /// outcome this call wanted.
     func delete(_ id: UUID) async {
-        await coordinator.withExclusiveAccess(to: id) {
-            do {
-                try appStore.delete(id)
-            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-                // Already gone — typically another window's delete queued ahead of this one on the
-                // gate. That is the outcome this call wanted, so it is not a failure.
-            } catch {
-                // Still drop it from the UI, but log: an undeletable folder would otherwise
-                // reappear on the next scan as a silent ghost.
-                diag.log("delete: \(id.uuidString.prefix(8)) FAILED: \(error.localizedDescription)")
-            }
-            captures.removeAll { $0.id == id }
+        do {
+            try await stitchService.delete(.stitch(id))
+        } catch {
+            // Still drop it from the UI, but log: an undeletable folder would otherwise
+            // reappear on the next scan as a silent ghost.
+            diag.log("delete: \(id.uuidString.prefix(8)) FAILED: \(error)")
         }
+        captures.removeAll { $0.id == id }
     }
 
     /// Log a defect a caller found and has already turned into a sentence for the screen.
@@ -667,29 +694,22 @@ final class CaptureModel {
         diag.log(message)
     }
 
-    /// Whether a repair may be opened on `id` now: false while Swift is still publishing it (in
-    /// any window), from before its first manifest write until its frozen one. A point-in-time
-    /// answer for the UI — `openStitch` waits for publication to finish regardless.
-    func isRepairable(_ id: UUID) -> Bool {
-        !coordinator.isPublishing(id)
-    }
-
     /// Load the Stitch fresh through Rust, for Review or a repair queue to act on.
     ///
-    /// Runs inside the app-store gate, so it never sees a manifest Swift is still publishing or
-    /// one a save is replacing. When the saved session differs from the cached capture (another
-    /// window repaired it), the capture is replaced and its preview re-assembled silently. A
-    /// Stitch that is gone is dropped from `captures` and rethrown as `.notFound`.
+    /// Rust publishes a Stitch in one rename and replaces its manifest atomically, so an open
+    /// never sees one half-written. When the saved session differs from the cached capture
+    /// (another window repaired it), the capture is replaced and its preview re-assembled
+    /// silently. A Stitch that is gone is dropped from `captures` and rethrown as `.notFound`.
     ///
-    /// **Ordering.** Results are adopted into `captures` while the gate is still held, so opens and
-    /// repairs of one Stitch adopt in exactly the order they read or wrote the manifest; no result
-    /// can be older than one already adopted. Previews render after the gate is released and can
-    /// finish out of order; `assemble` drops a proxy whose session is no longer the capture's.
+    /// **Ordering.** Opens and repairs of one Stitch run one at a time in this window, oldest
+    /// first, and adopt their result before the next starts; no result can be older than one
+    /// already adopted. Previews render afterwards and can finish out of order; `assemble` drops
+    /// a proxy whose session is no longer the capture's.
     func openStitch(_ id: UUID) async throws -> OpenedStitch {
         let service = stitchService
         let (opened, changed): (OpenedStitch, Bool)
         do {
-            (opened, changed) = try await coordinator.withExclusiveAccess(to: id) {
+            (opened, changed) = try await inOrder(id) {
                 let opened = try await service.openStitch(id: id)
                 return (opened, adopt(opened.session))
             }
@@ -710,14 +730,14 @@ final class CaptureModel {
     /// (`StitchServiceError` or `CancellationError`) is rethrown for the caller to present via
     /// `CaptureCondition.message(for:)`.
     ///
-    /// The gate is held across the whole Rust call, even if this task is cancelled: the service
-    /// returns only once the Rust request has ended, so a delete queued behind it can never run
-    /// while a save might still land. See `openStitch` for how results are ordered.
+    /// The service returns only once the Rust request has ended, even if this task is cancelled,
+    /// so the next open or repair in line never runs while this save might still land. See
+    /// `openStitch` for how results are ordered.
     func applyRepair(_ id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
         let service = stitchService
         let (saved, changed): (OpenedStitch, Bool)
         do {
-            (saved, changed) = try await coordinator.withExclusiveAccess(to: id) {
+            (saved, changed) = try await inOrder(id) {
                 let saved = try await service.applyRepair(id: id, revision: revision, batch: batch)
                 return (saved, adopt(saved.session))
             }
@@ -727,6 +747,29 @@ final class CaptureModel {
         }
         if changed { await assemble(id) }
         return saved
+    }
+
+    /// Runs `body` after every earlier open or repair of `id` in this window has adopted its
+    /// result. FIFO, and the wait is deliberately not cancellable: a cancelled caller still takes
+    /// its turn, so nothing overtakes. Other windows keep their own `captures`, so this ordering is
+    /// per window; Rust orders the saves themselves.
+    private func inOrder<T>(_ id: UUID, _ body: () async throws -> T) async throws -> T {
+        if stitchQueue[id] != nil {
+            await withCheckedContinuation { stitchQueue[id, default: []].append($0) }
+        } else {
+            stitchQueue[id] = []
+        }
+        defer {
+            // Hand the turn straight to the next caller, or end the queue.
+            if var waiting = stitchQueue[id], !waiting.isEmpty {
+                let next = waiting.removeFirst()
+                stitchQueue[id] = waiting
+                next.resume()
+            } else {
+                stitchQueue[id] = nil
+            }
+        }
+        return try await body()
     }
 
     /// Replace the cached capture with `session` when they differ, keeping the old proxy on screen

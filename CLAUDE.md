@@ -31,7 +31,7 @@ supersedes `docs/superpowers/specs/2026-08-17-guided-repair-design.md` — it re
 per-seam and per-bar controls and kept "seam", "chrome", "confidence", "offset" and
 "segment" off the screen entirely. **That earlier prohibition no longer holds.**
 
-Repair saves through Rust, never by rewriting the manifest in Swift: `RepairQueueModel` →
+Repair saves through Rust, like every other write to the app store: `RepairQueueModel` →
 `CaptureModel.applyRepair` → Rust `stitch-store`, one batch at Done against the revision the
 queue opened. Review and the queue open the Stitch fresh through `CaptureModel.openStitch`
 before offering anything actionable, and the queue resolves its start finding by
@@ -140,30 +140,29 @@ The extension is also under a hard **~50 MB** footprint ceiling: hold at most on
 `autoreleasepool` per frame, keep everything else 1-D, and never add an encoder or a GPU
 `CIContext` to the hot path.
 
-### Rust owns saved-Stitch repair
+### Rust owns the app store
 
-The app store's manifests are written by Swift once (publication) and then repaired only by Rust
-(`Seamly/Rust/crates/stitch-store`, reached through `stitch-bridge` and `Core/RustStitchService`).
-Two rules keep the two writers from colliding:
+Rust (`Seamly/Rust/crates/stitch-store`, reached through `stitch-bridge` and
+`Core/RustStitchService`) is the **only writer** of the app's own container. It adopts the frames
+Swift stages as a Source image set, plans and saves the Stitch it becomes, lists the Library,
+deletes, opens, and saves repairs — and it orders every save and delete of one item across every
+window with its own per-item lock. Swift's part:
 
-1. **Every Swift write, delete, or initial publication to the app store runs inside
-   `StitchStoreCoordinator.withExclusiveAccess`** — `publishing: true` for an initial publication
-   (`MediaImporter.write`, the App Group import, `PhotoImportWorkflow`, `DebugSeed`). Without it
-   Rust can open a Stitch whose geometry is not yet frozen, or a delete races a save. Rust locks
-   only its own saves, and each window has its own `CaptureModel`, so window state cannot order
-   this — one coordinator per app store does.
-2. **Repair saves only through `CaptureModel.applyRepair` → Rust**, as one batch against the
-   revision it opened. Never rewrite a saved manifest from Swift.
+1. **Swift writes pixels, never records.** `SourceImageStore` writes raw frames (and an sRGB
+   matching copy when the set is not sRGB) into `<app>/staging/<uuid>/`, then hands the folder to
+   `StitchServicing.adoptSourceSet`, which writes `record.json` and moves it into
+   `source-images/`. A Stitch's `manifest.json` is only ever written by Rust. The App Group is the
+   extension's store and keeps Swift's `SessionStore`; the app reads it and removes what it adopted.
+2. **Everything goes through `StitchServicing`** — `listLibrary`, `stitchSource`, `delete`,
+   `openStitch`, `applyRepair` (one batch against the revision it opened). Never rewrite or remove
+   anything under `sessions/` or `source-images/` from Swift.
 
-**The manifest is a shared contract.** `stitch-store`'s `manifest.rs` mirrors `StitchSession`'s
-Codable and rejects unknown keys, because a save rewrites the whole file and would otherwise drop
-a field it does not know. Change `StitchSession`'s Codable and `manifest.rs` in the same change,
-extend `SharedManifestContractTests.fixedSession()` so it sets any new field (one left at its
-default never reaches the golden), and regenerate the golden
-`Seamly/Rust/crates/stitch-store/tests/fixtures/swift-manifest.json` from Swift's real publisher:
-`SEAMLY_REGENERATE_MANIFEST_GOLDEN=1 swift test --package-path Seamly/StitchKit --filter SharedManifestContractTests`.
-That run writes the golden and **fails on purpose**, so the variable can never be left on as a
-silent bypass; rerun without it, then run the cargo tests. Never hand-edit the golden.
+Rust publishes a Stitch in one rename, so an open never sees one half-written. Within a window,
+`CaptureModel` runs a Stitch's opens and repairs one at a time so their results adopt in order.
+
+`stitch-store`'s `manifest.rs` still keeps `StitchSession`'s Codable encoding and rejects unknown
+keys, because a save rewrites the whole file. Change both together, with the fixture
+`Seamly/Rust/crates/stitch-store/tests/fixtures/manifest.json`.
 
 ### Stitching approach
 
@@ -199,7 +198,7 @@ Two conventions are load-bearing, each paid for with a real bug (see `DECISIONS.
   single source of truth for captures. `StitchKit`'s types are `Sendable` value types.
 - **Pure app-level types are `nonisolated`.** The app target sets
   `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, so anything meant to be usable off the main
-  actor (`CaptureCondition`, `CaptureFacts`, `ZoomState`, `StitchAssembler`, `MediaImporter`)
+  actor (`CaptureCondition`, `CaptureFacts`, `ZoomState`, `StitchAssembler`, `SourceImageStore`)
   must say so. SwiftUI views must **not**.
 - **Apple adapters use first-party frameworks.** The Rust Photos planner uses BoltFFI for its
   native bridge. Generate its local Swift package before building the Xcode project.
@@ -304,8 +303,8 @@ team under *Signing & Capabilities*, ▶ Run. No API keys or configuration neede
   rules), `stitch-store` (manifest codec, open, atomic repair save), `stitch-bridge` (the BoltFFI
   surface `scripts/build-rust-apple.sh` packages for Swift)
 - **App:** `Seamly/Seamly/` — `AppShell` (routing), `Core/` (`CaptureModel`,
-  `RustStitchService` (open/repair through Rust), `StitchStoreCoordinator` (the app-store gate),
-  `StitchAssembler`, `MediaImporter`, `Capture+Design`, `AppGroup+Observer`), `DesignSystem/`
+  `RustStitchService` (every app-store call, through Rust), `SourceImageStore` (stages frames),
+  `StitchAssembler`, `Capture+Design`, `AppGroup+Observer`), `DesignSystem/`
   (`Tokens/SeamlyTokens`, `Components/` — 20 components in seven folders — plus
   `CaptureGeometry` (the one coordinate space), `CaptureView` (the shared capture surface),
   `CaptureFinding` (a capture's own problems, enumerated), `ZoomState`, and `CaptureCondition`

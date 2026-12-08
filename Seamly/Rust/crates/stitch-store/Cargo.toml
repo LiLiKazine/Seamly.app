@@ -16,6 +16,10 @@ sha2 = "0.10"
 # Test-only seam (`StitchRepository::with_replace_fault`); enabled for this crate's own tests
 # through the self dev-dependency below, never in a normal build.
 fault-injection = []
+# `StitchRepository::debug_publish_source`, for the app's `#if DEBUG` seed. The bridge is built
+# once, in release, for both of the app's configurations, so it always enables this; only the
+# app's DEBUG code ever calls it.
+debug-seed = []
 
 [dev-dependencies]
-stitch-store = { path = ".", features = ["fault-injection"] }
+stitch-store = { path = ".", features = ["fault-injection", "debug-seed"] }

@@ -97,9 +97,10 @@ struct ReviewScreen: View {
         }
     }
 
-    /// Repair needs the fresh open to have succeeded and Swift's initial publication to be over.
+    /// Repair needs the fresh open to have succeeded. Rust publishes a Stitch in one rename, so a
+    /// Stitch that opens is never still being published.
     private var canRepair: Bool {
-        freshness == .open && model.isRepairable(captureID)
+        freshness == .open
     }
 
     /// Export reads the capture this screen renders, so it waits for the same fresh open. A failed

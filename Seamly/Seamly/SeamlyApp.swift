@@ -11,7 +11,7 @@ import SwiftUI
 struct SeamlyApp: App {
     init() {
         #if DEBUG
-        DebugSeed.resetIfRequested()
+        // Resets before it seeds when a launch passes both arguments.
         DebugSeed.seedIfRequested()
         #endif
     }

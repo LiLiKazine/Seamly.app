@@ -5,8 +5,8 @@ import StitchKit
 import Synchronization
 @testable import Seamly
 
-/// `CaptureModel` opening and repairing saved Stitches through Rust, and the app-store gate that
-/// orders those calls against Swift deletion and initial publication.
+/// `CaptureModel` opening, repairing, stitching and deleting through Rust, which orders every save
+/// and delete of one item across windows.
 ///
 /// Two `CaptureModel`s on one container stand in for two windows of the app: `AppShell` gives
 /// every scene its own model, and they all share the one app container in one process.
@@ -71,40 +71,84 @@ struct StitchRepairCoordinationTests {
 
     // MARK: - Delete racing repair
 
-    @Test func deleteWaitsForAnInFlightRepairAndNothingIsRecreated() async throws {
+    /// Rust holds a Stitch's lock across a repair save and a delete, so the two have one winner
+    /// whichever window issues them (`stitch_deleted_during_save_is_not_found_and_not_recreated`
+    /// pins the order inside Rust). From the windows: the delete wins in the end, and nothing
+    /// recreates the Stitch.
+    @Test func aRepairRacingADeleteNeverRecreatesTheStitch() async throws {
         let fixture = try CaptureFixture()
         defer { fixture.remove() }
-        let checkpoint = Checkpoint()
-        let repairing = CaptureModel(
-            appContainer: fixture.container, groupContainer: nil,
-            stitchService: SuspendingStitchService(real: RustStitchService(appContainer: fixture.container),
-                                                   checkpoint: checkpoint)
-        )
+        let repairing = CaptureModel(appContainer: fixture.container, groupContainer: nil)
         let deleting = CaptureModel(appContainer: fixture.container, groupContainer: nil)
         await repairing.refresh()
         await deleting.refresh()
-        let coordinator = StitchStoreCoordinator.shared(forAppContainer: fixture.container)
-
         let opened = try await repairing.openStitch(fixture.id)
         let id = fixture.id, batch = fixture.adjustFirstJoin(to: 200)
-        let repair = Task { try await repairing.applyRepair(id, revision: opened.revision, batch: batch) }
-        await checkpoint.waitForArrival()
 
-        let deletion = Task { await deleting.delete(id) }
-        try await waitUntil { await coordinator.waitingCount(for: id) == 1 }
-        #expect(fixture.folderExists, "delete must wait for the repair holding the gate")
-        #expect(deleting.captures.contains { $0.id == id })
+        async let repair: StitchServiceError? = {
+            do {
+                let saved = try await repairing.applyRepair(id, revision: opened.revision, batch: batch)
+                #expect(saved.session.seams[0].provisionalDy == 200)
+                return nil
+            } catch let error as StitchServiceError {
+                return error
+            } catch {
+                Issue.record("unexpected \(error)")
+                return nil
+            }
+        }()
+        async let deletion: Void = deleting.delete(id)
+        let (refusal, _) = await (repair, deletion)
 
-        checkpoint.release()
-        let saved = try await repair.value
-        await deletion.value
-
-        #expect(saved.session.seams[0].provisionalDy == 200, "the repair ran before the delete")
+        // Either the repair saved first and was then deleted, or it found the Stitch gone.
+        #expect(refusal == nil || refusal == .notFound)
         #expect(!fixture.folderExists)
         #expect(!deleting.captures.contains { $0.id == id })
         await #expect(throws: StitchServiceError.notFound) { try await repairing.openStitch(id) }
         #expect(!repairing.captures.contains { $0.id == id }, "a vanished Stitch leaves the list")
         #expect(!fixture.folderExists, "opening must not recreate a deleted Stitch")
+    }
+
+    /// A set's delete in one window and a stitch of it in another are ordered by Rust's lock on
+    /// the set, so they have one winner and never a half: either the delete waits for the stitch
+    /// — the Stitch is saved whole and the delete finds the set already gone — or it runs first
+    /// and the stitch finds nothing to plan. Never a Stitch missing frames, a set left behind, or a
+    /// half-moved folder. Which one wins depends on when Rust's planning worker reaches the
+    /// stitch; `delete_racing_stitch_source_has_one_winner` pins both orders inside Rust.
+    @Test func deleteFromSecondWindowWaitsForStitchSource() async throws {
+        for _ in 0..<4 {
+            let root = try TemporaryDirectory()
+            defer { root.remove() }
+            let frames = SourceImportTests.slices(count: 12, width: 200, sliceH: 800, dy: 300)
+            let set = try await SourceImageStore(containerURL: root.url, service: RustStitchService(appContainer: root.url))
+                .stage(frames, origin: .broadcast)
+            let stitching = CaptureModel(appContainer: root.url, groupContainer: nil)
+            let deleting = CaptureModel(appContainer: root.url, groupContainer: nil)
+            await stitching.refresh()
+            await deleting.refresh()
+            #expect(deleting.sources.map(\.id) == [set.id])
+
+            async let stitched = stitching.retrySource(sourceID: set.id)
+            async let deletion: Void = deleting.deleteSource(set.id)
+            let (stitchID, _) = await (stitched, deletion)
+
+            await deleting.refresh()
+            #expect(deleting.sources.isEmpty, "the set is gone either way")
+            if let stitchID {
+                #expect(stitchID == set.destinationID)
+                let saved = try #require(deleting.captures.first { $0.id == stitchID })
+                #expect(saved.session.keyframes.map(\.id) == set.keyframes.map(\.id))
+                #expect(saved.phase == .ready, "every frame was still there to draw")
+            } else {
+                #expect(deleting.captures.isEmpty, "a stitch that lost the race saved nothing")
+            }
+            for folder in ["sessions", "source-images"] {
+                let url = root.url.appendingPathComponent(folder, isDirectory: true)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                let leftovers = try FileManager.default.contentsOfDirectory(atPath: url.path)
+                #expect(!leftovers.contains { $0.hasPrefix(".") }, "\(folder): \(leftovers)")
+            }
+        }
     }
 
     @Test func repairAfterDeleteIsNotFoundAndDoesNotRecreateTheStitch() async throws {
@@ -204,59 +248,62 @@ struct StitchRepairCoordinationTests {
 
     // MARK: - Initial publication
 
-    /// The group import adopts a finished broadcast as a Source image set, plans it and publishes
-    /// its frozen manifest. An open that arrives meanwhile must wait for that last write.
-    @Test func openDuringGroupImportWaitsForTheFrozenManifest() async throws {
-        let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let group = root.appendingPathComponent("group", isDirectory: true)
-        let app = root.appendingPathComponent("app", isDirectory: true)
-        defer { try? fm.removeItem(at: root) }
-        try fm.createDirectory(at: app, withIntermediateDirectories: true)
-
-        let id = UUID()
-        let groupStore = SessionStore(containerURL: group)
-        let groupFolder = try groupStore.createFolder(for: id)
-        var broadcast = StitchSession(
-            id: id, createdAt: Date(), status: .complete, deviceScale: 1,
-            orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String
-        )
-        for (i, image) in MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140).enumerated() {
-            let name = String(format: "kf-%04d.bgra", i)
-            try KeyframeIO.writeRaw(image, to: groupFolder.appendingPathComponent(name))
-            broadcast.keyframes.append(Keyframe(filename: name, pixelWidth: image.width, pixelHeight: image.height, index: i))
-        }
-        try groupStore.writeManifest(broadcast)
+    /// Rust publishes a Stitch in one rename. While a broadcast's set is still being stitched,
+    /// another window finds no Stitch at all — never a half-written one — and then the whole one.
+    @Test func anOpenDuringAGroupImportSeesNoStitchUntilItIsWhole() async throws {
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        let app = root.url.appendingPathComponent("app", isDirectory: true)
+        let group = root.url.appendingPathComponent("group", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let broadcast = try SourceImportTests.seedBroadcast(
+            in: group, images: SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140))
         #expect(broadcast.seams.isEmpty, "the extension computes no geometry")
+        let id = broadcast.id
 
-        let importing = CaptureModel(appContainer: app, groupContainer: group)
+        let service = HeldStitchService(container: app)
+        service.holdStitchSource()
+        let importing = CaptureModel(appContainer: app, groupContainer: group, stitchService: service)
         let other = CaptureModel(appContainer: app, groupContainer: nil)
-        let coordinator = StitchStoreCoordinator.shared(forAppContainer: app)
-
-        // Hold the gate first, so the import and the open queue up behind it in a known order.
-        let hold = Checkpoint()
-        let holder = Task {
-            await coordinator.withExclusiveAccess(to: id) { await hold.arrive() }
-        }
-        await hold.waitForArrival()
         let refresh = Task { await importing.refresh() }
-        try await waitUntil { await coordinator.waitingCount(for: id) == 1 }
-        #expect(!importing.isRepairable(id), "a Stitch still being published is not repairable")
-        #expect(!other.isRepairable(id), "…in any window")
+        await service.checkpoint.waitForArrival()
 
-        let open = Task { try await other.openStitch(id) }
-        try await waitUntil { await coordinator.waitingCount(for: id) == 2 }
-        hold.release()
-        await holder.value
+        await other.refresh()
+        #expect(other.sources.map(\.id) == [id], "the broadcast is a set until it is stitched")
+        await #expect(throws: StitchServiceError.notFound) { try await other.openStitch(id) }
 
-        let opened = try await open.value
+        service.checkpoint.release()
         await refresh.value
-        let onDisk = try SessionStore(containerURL: app).readManifest(for: id)
-        #expect(opened.session == onDisk, "the open saw the final, frozen manifest")
+        let opened = try await other.openStitch(id)
         #expect(opened.session.seams.count == 2)
-        #expect(try await RustStitchService(appContainer: app).openStitch(id: id).revision == opened.revision)
-        #expect(importing.isRepairable(id))
-        #expect(other.captures.first { $0.id == id }?.session == onDisk)
+        #expect(opened.session.keyframes.map(\.id) == broadcast.keyframes.map(\.id))
+        #expect(importing.captures.first { $0.id == id }?.session == opened.session)
+        #expect(other.captures.first { $0.id == id }?.session == opened.session)
+    }
+
+    /// `-SeamlySeedMisalignedCapture` saves its capture through Rust's own writer, and that
+    /// capture still opens on the join the UI test repairs.
+    @Test func seededMisalignedCaptureStillReachesRepair() async throws {
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        let service = RustStitchService(appContainer: root.url)
+        try await DebugSeed.seed(in: root.url, service: service)
+        try await DebugSeed.seed(in: root.url, service: service)   // a relaunch replaces it
+
+        let model = CaptureModel(appContainer: root.url, groupContainer: nil)
+        await model.refresh()
+        #expect(model.sources.isEmpty)
+        let capture = try #require(model.captures.first)
+        #expect(model.captures.count == 1)
+        #expect(capture.id == DebugSeed.id)
+        #expect(capture.phase == .ready)
+        let opened = try await model.openStitch(capture.id)
+        let join = try #require(opened.joins.first)
+        #expect(opened.joins.count == 1)
+        #expect(join.dy == DebugSeed.storedDy)
+        #expect(join.isLowConfidence)
+        let first = try #require(capture.findings.first)
+        #expect(first.target == .join(join.fromIndex), "the join is the first question")
     }
 
     // MARK: - Swift readers of a Rust save
@@ -335,17 +382,6 @@ struct StitchRepairCoordinationTests {
 
 // MARK: - Helpers
 
-/// Polls an async condition for up to ten seconds — generous, so a loaded simulator does not
-/// flake, and still a recorded failure when it runs out.
-@MainActor
-private func waitUntil(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    for _ in 0..<2_000 {
-        if await condition() { return }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-    Issue.record("condition never became true", sourceLocation: sourceLocation)
-}
-
 @MainActor
 private final class Flag {
     var value = false
@@ -396,41 +432,6 @@ private final class RenderGate: Sendable {
     }
 }
 
-/// A one-shot rendezvous: one side `arrive()`s and suspends until the other `release()`s.
-private final class Checkpoint: Sendable {
-    private let arrivals = AsyncStream<Void>.makeStream()
-    private let releases = AsyncStream<Void>.makeStream()
-
-    func arrive() async {
-        arrivals.continuation.yield()
-        for await _ in releases.stream { return }
-    }
-
-    func waitForArrival() async {
-        for await _ in arrivals.stream { return }
-    }
-
-    func release() {
-        releases.continuation.yield()
-    }
-}
-
-/// The real Rust service, but `applyRepair` suspends at a checkpoint before reaching Rust —
-/// inside the app-store gate, since `CaptureModel` calls it there.
-private struct SuspendingStitchService: StitchServicing {
-    let real: RustStitchService
-    let checkpoint: Checkpoint
-
-    func openStitch(id: UUID) async throws -> OpenedStitch {
-        try await real.openStitch(id: id)
-    }
-
-    func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch {
-        await checkpoint.arrive()
-        return try await real.applyRepair(id: id, revision: revision, batch: batch)
-    }
-}
-
 /// A three-frame capture with real pixels in a throwaway app container: join 1 is flagged, and
 /// every bar is a confident zero, so it assembles cleanly.
 @MainActor
@@ -448,7 +449,7 @@ private struct CaptureFixture {
         let store = SessionStore(containerURL: container)
         let id = UUID()
         folder = try store.createFolder(for: id)
-        let source = MediaImportTests.slices(count: Self.count, width: Self.width, sliceH: Self.height, dy: Self.dy)
+        let source = SourceImportTests.slices(count: Self.count, width: Self.width, sliceH: Self.height, dy: Self.dy)
         var session = StitchSession(
             id: id, createdAt: Date(timeIntervalSince1970: 0), status: .complete,
             deviceScale: 1, orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String

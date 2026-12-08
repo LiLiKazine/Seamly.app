@@ -95,6 +95,19 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   first plus every item it could not read; `delete(ItemId)` hides the folder in one rename, then
   removes it. One process-wide lock per item serialises all of it; `stitch_source` holds the set,
   then its Stitch.
+- Task 9: Swift publishes, lists and deletes through Rust. `StitchServicing` gains
+  `adoptSourceSet`, `stitchSource`, `listLibrary` (synchronous, on the caller's thread), `delete`,
+  and, for `DebugSeed` only, `debugPublishStitch`. `SourceImageStore` now only stages: frames, plus
+  an sRGB matching copy when the set's colour space is not sRGB, into `<app>/staging/<uuid>/`, then
+  hands the folder to Rust; an old staging folder is swept on refresh. A broadcast's frames are
+  hard-linked out of the App Group, the set and its Stitch keep the broadcast's id, and Rust's
+  `AlreadyExists` makes a repeated scan drop the leftover instead of adopting it twice. A broadcast
+  whose frames Rust refuses stays in the App Group and the scan says so. `CaptureModel` lists
+  through Rust and deletes, stitches, opens and repairs through it; opens and repairs of one Stitch
+  run one at a time per window. `SourceImportWorkflow`, `StitchStoreCoordinator`,
+  `SharedManifestContractTests` and the regeneration variable are gone; the golden is Rust's own
+  `tests/fixtures/manifest.json`. `DebugSeed` stages its crops and saves them through
+  `debug_publish_stitch`, the same writer as every Stitch, and resets the store through Rust.
 
 ## What Was Discovered
 
@@ -127,10 +140,16 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
 - **Old manifests are now unreadable for repair.** Every manifest written before this change
   carries `segmentBreaks` (usually empty), and `manifest.rs` rejects unknown keys. The spec treats
   pre-release data as disposable, so there is no migration.
-
 - **A set's frames may need a second copy for planning.** Planning reads sRGB, and colour
   conversion stays in Swift, so a set that is not sRGB carries an sRGB `matching_filename` per
   frame. Only planning reads it; the Stitch links the original frames.
 - **Returning the in-memory Stitch was subtly wrong.** The manifest writes chrome sorted by frame
   id, so the Stitch `stitch_source` built did not equal the one that opens. It now returns what it
   saved, decoded from the bytes it wrote.
+- **Rust's planning worker is one thread, so "while it plans" is not observable from Swift.** A
+  stitch queued behind another set's plan has not taken its set's lock yet, so a delete from a
+  second window can legitimately win. The Swift test therefore pins the outcome — one winner,
+  never a half — and `delete_racing_stitch_source_has_one_winner` pins both orders inside Rust.
+- **Saved dates are whole seconds.** Rust's record and manifest both take Swift's `.iso8601`
+  shape, which has no fractional seconds, so a set and a Stitch made in the same second tie, and
+  the Stitch wins Home. Before, a set's own `source.json` kept sub-second dates.

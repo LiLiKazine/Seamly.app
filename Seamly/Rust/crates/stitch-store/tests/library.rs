@@ -460,3 +460,39 @@ fn copy_folder(from: &Path, to: &Path) {
         fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
     }
 }
+
+#[test]
+fn debug_publish_saves_the_given_seams_through_the_same_writer() {
+    use stitch_core::Seam;
+    let container = Container::new();
+    let id = container.adopt(1, "2026-12-08T10:00:00Z", Origin::Photos, &[0, 55]);
+
+    let snapshot = container
+        .repository()
+        .debug_publish_source(
+            id,
+            vec![Seam {
+                from_index: 0,
+                provisional_dy: 70,
+                provisional_dx: 0,
+                confidence: 0.2,
+                is_low_confidence: true,
+            }],
+        )
+        .unwrap();
+
+    assert_eq!(snapshot.stitch.seams[0].provisional_dy, 70);
+    assert!(snapshot.joins[0].is_low_confidence);
+    assert!(
+        snapshot
+            .stitch
+            .keyframe_chrome
+            .iter()
+            .all(|c| c.automatic.is_some_and(|a| a.top_confidence == 0.9))
+    );
+    assert!(container.set_folders().is_empty());
+    assert_eq!(
+        container.repository().open_stitch(stitch_id(1)).unwrap(),
+        snapshot
+    );
+}
