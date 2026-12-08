@@ -44,9 +44,12 @@ pub struct Bitmap {
     pub pixels: Vec<u8>,
 }
 
-/// Supplies a keyframe's pixels: `pixel_width * pixel_height` premultiplied BGRA, top row first.
+/// Supplies a keyframe's pixels: premultiplied BGRA, `pixel_width * 4` bytes a row, top row first.
+///
+/// Rendering asks for only the rows a band draws, so a source backed by files reads each row
+/// about once however many bands a frame spans. `rows` lies within the frame's height.
 pub trait FrameSource {
-    fn frame(&self, keyframe: &Keyframe) -> Result<Cow<'_, [u8]>, RenderError>;
+    fn rows(&self, keyframe: &Keyframe, rows: Range<u32>) -> Result<Cow<'_, [u8]>, RenderError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -229,23 +232,24 @@ pub fn render_rows(
         if hi <= lo {
             continue;
         }
-        let (frame_width, frame_height) = dimensions(&piece.keyframe)?;
-        let pixels = frames.frame(&piece.keyframe)?;
+        let (frame_width, _) = dimensions(&piece.keyframe)?;
+        let first = piece.src_y + (lo - piece.dest_y);
+        let pixels = frames.rows(&piece.keyframe, first..first + (hi - lo))?;
         let frame_row = row_bytes(frame_width)?;
-        let frame_bytes = frame_row
-            .checked_mul(frame_height as usize)
+        let expected = frame_row
+            .checked_mul((hi - lo) as usize)
             .ok_or(RenderError::TooLarge)?;
-        if pixels.len() != frame_bytes {
+        if pixels.len() != expected {
             return Err(RenderError::FrameSize {
                 frame: piece.keyframe.id,
-                expected: frame_bytes,
+                expected,
                 actual: pixels.len(),
             });
         }
         // A narrower frame leaves its right edge clear; a wider one is cut at the Stitch's width.
         let copy = frame_row.min(out_row);
         for y in lo..hi {
-            let source = (piece.src_y + (y - piece.dest_y)) as usize * frame_row;
+            let source = (y - lo) as usize * frame_row;
             let dest = (y - rows.start) as usize * out_row;
             out[dest..dest + copy].copy_from_slice(&pixels[source..source + copy]);
         }

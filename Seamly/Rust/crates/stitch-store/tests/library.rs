@@ -453,6 +453,51 @@ fn library_lists_both_kinds_newest_first() {
     assert_eq!(container.stitch_folders(), [stitch_id(1).to_string()]);
 }
 
+/// Builds from before gaps left the saved Stitch wrote shapes no reader accepts now: a manifest
+/// carrying `segmentBreaks`, and a set folder holding Swift's `source.json` instead of a record.
+/// Pre-release data is disposable, so listing removes exactly those — anything else it cannot
+/// read stays, reported.
+#[test]
+fn listing_removes_pre_release_items_and_keeps_damaged_ones() {
+    let container = Container::new();
+    let old = container.adopt(1, "2026-12-01T09:00:00Z", Origin::Photos, &[0, 55]);
+    container.repository().stitch_source(old, || false).unwrap();
+    let damaged = container.adopt(2, "2026-12-02T09:00:00Z", Origin::Photos, &[0, 55]);
+    container
+        .repository()
+        .stitch_source(damaged, || false)
+        .unwrap();
+    let sessions = container.path.join("sessions");
+    let old_manifest = sessions
+        .join(stitch_id(1).to_string())
+        .join("manifest.json");
+    let current = fs::read_to_string(&old_manifest).unwrap();
+    fs::write(
+        &old_manifest,
+        current.replacen('{', "{\"segmentBreaks\":[],", 1),
+    )
+    .unwrap();
+    fs::write(
+        sessions
+            .join(stitch_id(2).to_string())
+            .join("manifest.json"),
+        b"{\"id\":",
+    )
+    .unwrap();
+    let old_set = container.path.join("source-images").join(uuid(0x5E, 9));
+    fs::create_dir_all(&old_set).unwrap();
+    fs::write(old_set.join("source.json"), b"{}").unwrap();
+    fs::write(old_set.join("kf-0000.bgra"), frame(0)).unwrap();
+
+    let library = container.repository().list_library().unwrap();
+
+    assert!(library.entries.is_empty(), "{:?}", library.entries);
+    let unreadable: Vec<_> = library.unreadable.iter().map(|(id, _)| *id).collect();
+    assert_eq!(unreadable, [ItemId::Stitch(stitch_id(2))]);
+    assert_eq!(container.stitch_folders(), [stitch_id(2).to_string()]);
+    assert!(container.set_folders().is_empty());
+}
+
 fn copy_folder(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {

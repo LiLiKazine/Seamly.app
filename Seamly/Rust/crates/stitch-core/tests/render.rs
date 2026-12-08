@@ -2,7 +2,9 @@
 //! resolved bars cropped, the global trim applied, and nothing re-measured.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 
 use stitch_core::render::{Bitmap, FrameSource, Layout, PREVIEW_MAX_HEIGHT, Piece, RenderError};
 use stitch_core::{
@@ -88,8 +90,25 @@ impl TaggedFrames {
 }
 
 impl FrameSource for TaggedFrames {
-    fn frame(&self, keyframe: &Keyframe) -> Result<Cow<'_, [u8]>, RenderError> {
-        Ok(Cow::Borrowed(&self.0[&keyframe.id]))
+    fn rows(&self, keyframe: &Keyframe, rows: Range<u32>) -> Result<Cow<'_, [u8]>, RenderError> {
+        let row = keyframe.pixel_width as usize * 4;
+        Ok(Cow::Borrowed(
+            &self.0[&keyframe.id][rows.start as usize * row..rows.end as usize * row],
+        ))
+    }
+}
+
+/// Counts every source row the renderer asks for.
+struct CountingFrames {
+    frames: TaggedFrames,
+    requested: Cell<u64>,
+}
+
+impl FrameSource for CountingFrames {
+    fn rows(&self, keyframe: &Keyframe, rows: Range<u32>) -> Result<Cow<'_, [u8]>, RenderError> {
+        self.requested
+            .set(self.requested.get() + u64::from(rows.end - rows.start));
+        self.frames.rows(keyframe, rows)
     }
 }
 
@@ -290,7 +309,7 @@ fn every_failure_is_its_own_error() {
 
     struct Short;
     impl FrameSource for Short {
-        fn frame(&self, _: &Keyframe) -> Result<Cow<'_, [u8]>, RenderError> {
+        fn rows(&self, _: &Keyframe, _: Range<u32>) -> Result<Cow<'_, [u8]>, RenderError> {
             Ok(Cow::Owned(vec![0; 8]))
         }
     }
@@ -301,6 +320,34 @@ fn every_failure_is_its_own_error() {
         stitch_core::render::render_rows(&layout, &Short, 0..layout.height, &mut out),
         Err(RenderError::FrameSize { .. })
     ));
+}
+
+#[test]
+fn a_tall_preview_reads_each_source_row_about_once() {
+    // Three tall frames, drawn in 512-row bands: asking for whole frames per band would read
+    // each frame once for every band it touches — about ten times the Stitch's height here.
+    let saved = stitch(
+        vec![
+            keyframe(0, 4, 6000),
+            keyframe(1, 4, 6000),
+            keyframe(2, 4, 6000),
+        ],
+        &[5000, 5000],
+    );
+    let layout = stitch_core::render::layout(&saved).unwrap();
+    let frames = CountingFrames {
+        frames: TaggedFrames::new(&saved),
+        requested: Cell::new(0),
+    };
+
+    stitch_core::render::render_preview(&layout, &frames, PREVIEW_MAX_HEIGHT).unwrap();
+
+    let height = u64::from(layout.height);
+    assert!(
+        frames.requested.get() <= height + height / 8,
+        "{} rows read for a {height}-row Stitch",
+        frames.requested.get()
+    );
 }
 
 fn temp_path(name: &str) -> std::path::PathBuf {

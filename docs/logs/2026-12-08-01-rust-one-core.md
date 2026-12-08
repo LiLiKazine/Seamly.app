@@ -152,6 +152,40 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   planner's seam search; references that only explain where a number came from keep the retired
   name, marked retired.
 
+### Final review fixes
+
+A whole-branch review found no Critical issue and four Important ones, each fixed with a test
+that failed first:
+
+- **Two windows importing one broadcast.** Each window scans the App Group. If window B dropped
+  the leftover broadcast while window A was finishing, A's removal threw "no such file", which
+  discarded A's adoption: an error banner and a set never stitched. Removal after adoption now
+  treats a missing folder as done and logs any other failure, and a broadcast whose folder
+  vanishes while it is being linked is `alreadyAdopted` (another window has it)
+  (`anotherWindowDroppingTheBroadcastAfterThisAdoptionStillAdopts`,
+  `aBroadcastAnotherWindowAlreadyTookIsAlreadyAdopted`).
+- **Any refused link now falls back to a copy.** Only a cross-volume link (`EXDEV`) used to; a
+  sandbox refusal between the App Group and the app container would have failed every
+  broadcast (`aRefusedLinkFallsBackToACopy`, via an injected `linkFrame`).
+- **Frames are read by the rows a band draws.** `FrameSource::rows` replaces `frame`, and the
+  folder source seeks and reads only those rows after checking the file's size. Whole-frame
+  reads cost each frame once per 512-row band it touched — about 1.3 GB for a 30-frame preview
+  that needs 360 MB (`a_tall_preview_reads_each_source_row_about_once`).
+- **Pre-release items are removed when listed.** A manifest carrying `segmentBreaks` and a set
+  folder with Swift's old `source.json` but no record could be neither opened nor deleted, and
+  kept their frames' space forever. `list_library` deletes exactly those two shapes; anything
+  else unreadable is still reported and kept
+  (`listing_removes_pre_release_items_and_keeps_damaged_ones`).
+
+Deferred, not fixed: a Delete that loses a race with a stitch is silently superseded;
+`.removing-*` and `.stitch-*.tmp` crash leftovers are never swept; `RustSourcePlanner` is a
+second planning path only the parity suite uses; real-fixture Rust tests are all `#[ignore]`;
+store read errors map to `WriteFailed`; a set that failed on a transient save error offers no
+retry; the PDF writer assumes an RGB profile (`/N 3`); `reload()` runs Rust's listing on the
+main thread; a cancelled refresh leaves later arrivals unstitched until the next one; a stray
+`@MainActor` splits `Capture`'s doc comment. **Not yet done: one signed run on a device** —
+record, import, Review, export, repair — which no automated check here covers.
+
 ## What Was Discovered
 
 - **The one parity difference is a Rust win.** On `DSNN4777.MP4`, `BatchStitcher` joined keyframes
@@ -230,3 +264,4 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
 | `cf965d1` | Rust writes a saved Stitch as PNG and PDF |
 | `f7e3ce9` | Swift shows and exports Rust's renders; `Compositor` retired |
 | (closing) | Docs: README, CLAUDE.md, glossary, this log |
+| (review) | Final review fixes: two-window broadcast import, link fallback, row reads, pre-release sweep |

@@ -5,8 +5,9 @@
 //! frame that cannot be read.
 
 use std::borrow::Cow;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::Path;
 
 use stitch_core::render::{self, Bitmap, FrameSource, Layout, PREVIEW_MAX_HEIGHT, RenderError};
@@ -23,19 +24,42 @@ pub struct Preview {
     pub icc_profile: Vec<u8>,
 }
 
-/// A Stitch's frame files, read whole on each request.
+/// A Stitch's frame files. A frame is raw rows, so each request reads only the rows asked for,
+/// after checking the file is exactly the size its keyframe says.
 struct FolderFrames<'a> {
     folder: &'a Path,
 }
 
 impl FrameSource for FolderFrames<'_> {
-    fn frame(&self, keyframe: &Keyframe) -> Result<Cow<'_, [u8]>, RenderError> {
-        fs::read(self.folder.join(&keyframe.filename))
-            .map(Cow::Owned)
-            .map_err(|e| RenderError::FrameUnreadable {
+    fn rows(&self, keyframe: &Keyframe, rows: Range<u32>) -> Result<Cow<'_, [u8]>, RenderError> {
+        let unreadable = |e: io::Error| RenderError::FrameUnreadable {
+            frame: keyframe.id,
+            detail: e.to_string(),
+        };
+        let too_large = || RenderError::TooLarge;
+        let row = usize::try_from(keyframe.pixel_width)
+            .ok()
+            .and_then(|w| w.checked_mul(4))
+            .ok_or_else(too_large)?;
+        let expected = usize::try_from(keyframe.pixel_height)
+            .ok()
+            .and_then(|h| h.checked_mul(row))
+            .ok_or_else(too_large)?;
+        let mut file = File::open(self.folder.join(&keyframe.filename)).map_err(unreadable)?;
+        let actual = file.metadata().map_err(unreadable)?.len();
+        if actual != expected as u64 {
+            return Err(RenderError::FrameSize {
                 frame: keyframe.id,
-                detail: e.to_string(),
-            })
+                expected,
+                // Only reported: a size past `usize` cannot exist on a 64-bit device.
+                actual: usize::try_from(actual).unwrap_or(usize::MAX),
+            });
+        }
+        let mut bytes = vec![0; row * (rows.end - rows.start) as usize];
+        file.seek(SeekFrom::Start(rows.start as u64 * row as u64))
+            .map_err(unreadable)?;
+        file.read_exact(&mut bytes).map_err(unreadable)?;
+        Ok(Cow::Owned(bytes))
     }
 }
 

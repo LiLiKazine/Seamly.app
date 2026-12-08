@@ -73,6 +73,11 @@ impl StitchRepository {
     /// folders (a stitch being staged, an item being removed), are not items. A set whose Stitch
     /// is already saved — an interruption between saving the Stitch and removing the set — is
     /// finished here: removed, and not listed.
+    ///
+    /// Items in a pre-release shape no reader accepts (see `is_pre_release_stitch` and
+    /// `is_pre_release_set`) are removed too: pre-release data is disposable, and an item nobody
+    /// can open or delete would only hold its frames' space forever. Anything else that cannot be
+    /// read is reported, never removed.
     pub fn list_library(&self) -> Result<Library, StoreError> {
         let mut library = Library {
             entries: Vec::new(),
@@ -83,6 +88,11 @@ impl StitchRepository {
                 Ok(snapshot) => library.entries.push(LibraryEntry::Stitch(snapshot)),
                 // A folder with no manifest is a publication not yet finished, not an item.
                 Err(StoreError::NotFound { .. }) => {}
+                Err(_) if is_pre_release_stitch(&self.folder(id)) => {
+                    if let Err(error) = self.delete(ItemId::Stitch(id)) {
+                        library.unreadable.push((ItemId::Stitch(id), error));
+                    }
+                }
                 Err(error) => library.unreadable.push((ItemId::Stitch(id), error)),
             }
         }
@@ -94,6 +104,13 @@ impl StitchRepository {
                     }
                 }
                 Ok(record) => library.entries.push(LibraryEntry::SourceSet(record)),
+                Err(StoreError::SourceSetNotFound { .. })
+                    if is_pre_release_set(&self.set_folder(id)) =>
+                {
+                    if let Err(error) = self.delete(ItemId::SourceSet(id)) {
+                        library.unreadable.push((ItemId::SourceSet(id), error));
+                    }
+                }
                 // A set appears whole, record included, so a folder without one is not a set.
                 Err(StoreError::SourceSetNotFound { .. }) => {}
                 Err(error) => library.unreadable.push((ItemId::SourceSet(id), error)),
@@ -152,6 +169,22 @@ impl StitchRepository {
         }
         Ok(ids)
     }
+}
+
+/// A manifest written before gaps left the saved Stitch: it has a top-level `segmentBreaks`.
+/// A manifest that cannot be read or parsed at all is damage, not this shape.
+fn is_pre_release_stitch(folder: &Path) -> bool {
+    let Ok(bytes) = fs::read(folder.join(MANIFEST)) else {
+        return false; // Reported by the caller as unreadable.
+    };
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .is_ok_and(|manifest| manifest.get("segmentBreaks").is_some())
+}
+
+/// A set folder Swift wrote before Rust kept the record: `source.json`, and no `record.json`
+/// (the caller has already found none).
+fn is_pre_release_set(folder: &Path) -> bool {
+    folder.join("source.json").is_file()
 }
 
 fn list_failed(path: &Path, source: io::Error) -> StoreError {

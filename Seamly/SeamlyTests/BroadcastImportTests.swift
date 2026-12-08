@@ -89,4 +89,94 @@ struct BroadcastImportTests {
         await model.refresh()
         #expect(model.pendingResult == nil)
     }
+
+    /// Two windows scan the App Group together. When the other window drops the broadcast as
+    /// already adopted while this one is still finishing, this window's adoption must stand —
+    /// not turn into a read error with its set never stitched.
+    @Test func anotherWindowDroppingTheBroadcastAfterThisAdoptionStillAdopts() async throws {
+        let (root, broadcast, session) = try Self.groupBroadcast()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let service = DroppingBroadcastService(container: root.appendingPathComponent("app"), broadcast: broadcast)
+        let store = SourceImageStore(containerURL: root.appendingPathComponent("app"), service: service)
+
+        let adoption = try await store.adoptBroadcast(folder: broadcast, session: session)
+
+        guard case .adopted(let saved) = adoption else {
+            Issue.record("expected .adopted, got \(adoption)"); return
+        }
+        #expect(saved.id == session.id)
+        #expect(!FileManager.default.fileExists(atPath: broadcast.path))
+    }
+
+    /// A broadcast whose folder another window has already taken is that window's, not a
+    /// failure to read frames.
+    @Test func aBroadcastAnotherWindowAlreadyTookIsAlreadyAdopted() async throws {
+        let (root, broadcast, session) = try Self.groupBroadcast()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("app")
+        let store = SourceImageStore(containerURL: app, service: RustStitchService(appContainer: app))
+        try FileManager.default.removeItem(at: broadcast)
+
+        let adoption = try await store.adoptBroadcast(folder: broadcast, session: session)
+
+        guard case .alreadyAdopted = adoption else {
+            Issue.record("expected .alreadyAdopted, got \(adoption)"); return
+        }
+    }
+
+    /// The App Group and the app's container are separate sandboxes. Whatever reason the system
+    /// gives for refusing a hard link between them, the frames are copied instead — a refusal
+    /// must never fail every broadcast.
+    @Test func aRefusedLinkFallsBackToACopy() async throws {
+        let (root, broadcast, session) = try Self.groupBroadcast()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("app")
+        let store = SourceImageStore(containerURL: app, service: RustStitchService(appContainer: app),
+                                     linkFrame: { _, _ in throw CocoaError(.fileWriteNoPermission,
+                                                                           userInfo: [NSUnderlyingErrorKey: POSIXError(.EPERM)]) })
+
+        let adoption = try await store.adoptBroadcast(folder: broadcast, session: session)
+
+        guard case .adopted(let saved) = adoption else {
+            Issue.record("expected .adopted, got \(adoption)"); return
+        }
+        #expect(saved.id == session.id)
+    }
+
+    /// A finished three-keyframe broadcast in an App Group under a fresh temporary root.
+    private static func groupBroadcast() throws -> (root: URL, broadcast: URL, session: StitchSession) {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root.appendingPathComponent("app"), withIntermediateDirectories: true)
+        let groupStore = SessionStore(containerURL: root.appendingPathComponent("group", isDirectory: true))
+        let id = UUID()
+        let folder = try groupStore.createFolder(for: id)
+        var session = StitchSession(id: id, createdAt: Date(), status: .complete, deviceScale: 1,
+                                    orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String)
+        for (i, image) in SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140).enumerated() {
+            let name = String(format: "kf-%04d.bgra", i)
+            try KeyframeIO.writeRaw(image, to: folder.appendingPathComponent(name))
+            session.keyframes.append(Keyframe(filename: name, pixelWidth: image.width,
+                                              pixelHeight: image.height, index: i))
+        }
+        try groupStore.writeManifest(session)
+        return (root, folder, session)
+    }
+}
+
+/// Window B, as seen from window A: right after Rust adopts A's set, B's scan finds the
+/// broadcast already adopted and removes it from the App Group.
+private final class DroppingBroadcastService: ForwardingStitchService, @unchecked Sendable {
+    let broadcast: URL
+
+    init(container: URL, broadcast: URL) {
+        self.broadcast = broadcast
+        super.init(container: container)
+    }
+
+    override func adoptSourceSet(staging: URL, set: NewSourceSet) async throws -> SavedSourceImages {
+        let saved = try await super.adoptSourceSet(staging: staging, set: set)
+        try FileManager.default.removeItem(at: broadcast)
+        return saved
+    }
 }

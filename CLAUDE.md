@@ -449,10 +449,12 @@ shattered while the suite stayed green. So:
 - **Broadcast planning is quadratic.** `RecoverOrInputOrder` matches every ordered pair (about
   12 ms a pair on an M-series Mac, so 36 keyframes take ~15 s; a phone is slower). Video's
   `InputOrder` is linear, and Photos' `AnyChain` refuses more than 20 frames.
-- **Pre-release manifests are unreadable.** `manifest.rs` rejects unknown keys and a saved Stitch
-  must have every seam and a `profile.icc`; anything older than
-  `docs/logs/2026-12-08-01-rust-one-core.md` simply doesn't list. There is no migration, by
-  design.
+- **Pre-release items are removed when the Library lists.** `manifest.rs` rejects unknown keys,
+  so a manifest still carrying `segmentBreaks`, and a set folder with Swift's old `source.json`
+  and no `record.json`, can never be opened; `list_library` deletes exactly those two shapes
+  rather than leave them invisible and holding their frames' space. Anything else unreadable
+  (a missing seam, no `profile.icc`, damage) is reported and kept. There is no migration, by
+  design (`docs/logs/2026-12-08-01-rust-one-core.md`).
 - **A SwiftUI `.frame(w,h).clipped()` thumbnail can still report an inflated tap/accessibility
   frame.** `.clipped()` only affects painting; without an explicit `.contentShape(Rectangle())`,
   the hit-test and accessibility geometry follow the *unclipped* content's own render size. This

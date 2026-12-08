@@ -58,14 +58,18 @@ nonisolated struct SourceImageStore: Sendable {
     private let directory: URL
     private let stagingDirectory: URL
     private let diagnostics: Diagnostics
+    /// Links one broadcast frame into staging. Only a test replaces it, to refuse the link.
+    private let linkFrame: @Sendable (URL, URL) throws -> Void
 
     init(containerURL: URL, service: any StitchServicing,
-         diagnostics: Diagnostics = Diagnostics(containerURL: nil, category: .app)) {
+         diagnostics: Diagnostics = Diagnostics(containerURL: nil, category: .app),
+         linkFrame: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.linkItem(at: $0, to: $1) }) {
         let containerURL = containerURL.standardizedFileURL.resolvingSymlinksInPath()
         self.service = service
         self.directory = containerURL.appendingPathComponent("source-images", isDirectory: true)
         self.stagingDirectory = containerURL.appendingPathComponent("staging", isDirectory: true)
         self.diagnostics = diagnostics
+        self.linkFrame = linkFrame
     }
 
     /// Writes `images` as a new set and adopts it. The default ids and date are a fresh import's;
@@ -113,6 +117,10 @@ nonisolated struct SourceImageStore: Sendable {
     /// only once Rust has adopted the set. Rust refusing the id as already saved is what makes
     /// that safe to repeat: an interruption between adopting and removing is finished by the next
     /// scan, which drops the leftover broadcast.
+    ///
+    /// Every window scans the App Group, so another one may take the same broadcast first. Its
+    /// folder vanishing under the link means that window has it; vanishing after this window's
+    /// adoption means that window dropped the leftover. Neither is a failure here.
     @concurrent
     func adoptBroadcast(folder broadcast: URL, session: StitchSession) async throws -> BroadcastAdoption {
         guard session.keyframes.count >= 2 else { throw SourcePlanningError.insufficientInput }
@@ -125,7 +133,12 @@ nonisolated struct SourceImageStore: Sendable {
             for keyframe in keyframes {
                 try Task.checkCancellation()
                 let from = broadcast.appendingPathComponent(keyframe.filename)
-                try Self.link(from, to: staging.appendingPathComponent(keyframe.filename))
+                do {
+                    try link(from, to: staging.appendingPathComponent(keyframe.filename))
+                } catch let error as CocoaError where Self.isMissingFile(error)
+                            && !FileManager.default.fileExists(atPath: broadcast.path) {
+                    throw TakenByAnotherWindow()
+                }
                 var matching: String?
                 if !Self.isSRGB(space) {
                     let image = try KeyframeIO.readRaw(from: from, width: keyframe.pixelWidth,
@@ -144,13 +157,25 @@ nonisolated struct SourceImageStore: Sendable {
         } catch StitchServiceError.alreadyExists {
             removeStaging(staging)
             adoption = .alreadyAdopted
+        } catch is TakenByAnotherWindow {
+            removeStaging(staging)
+            return .alreadyAdopted
         } catch {
             removeStaging(staging)
             throw error
         }
-        try FileManager.default.removeItem(at: broadcast)
+        do {
+            try FileManager.default.removeItem(at: broadcast)
+        } catch let error as CocoaError where Self.isMissingFile(error) {
+            // Another window dropped it as already adopted.
+        } catch {
+            // The set is saved either way; the next scan drops the leftover as already adopted.
+            diagnostics.log("broadcast \(broadcast.lastPathComponent): removal after adoption FAILED: \(error)")
+        }
         return adoption
     }
+
+    private struct TakenByAnotherWindow: Error {}
 
     func keyframeURL(_ keyframe: Keyframe, sourceID: UUID) -> URL {
         directory.appendingPathComponent(sourceID.uuidString, isDirectory: true)
@@ -218,12 +243,17 @@ nonisolated struct SourceImageStore: Sendable {
         return name
     }
 
-    /// Both containers live on the data volume, so a frame is linked rather than copied. A
-    /// cross-volume link is the one failure with an equivalent: copy the bytes instead.
-    private static func link(_ source: URL, to destination: URL) throws {
+    /// Both containers live on the data volume, so a frame is linked rather than copied. Copying
+    /// the bytes is equivalent, so any refused link — across volumes, or between sandboxed
+    /// containers — falls back to a copy; only the copy's own failure is an error.
+    private func link(_ source: URL, to destination: URL) throws {
         do {
-            try FileManager.default.linkItem(at: source, to: destination)
-        } catch let error as CocoaError where (error.underlying as? POSIXError)?.code == .EXDEV {
+            try linkFrame(source, destination)
+        } catch {
+            let crossVolume = ((error as? CocoaError)?.underlying as? POSIXError)?.code == .EXDEV
+            if !crossVolume {
+                diagnostics.log("broadcast frame \(source.lastPathComponent): link refused, copying: \(error)")
+            }
             try FileManager.default.copyItem(at: source, to: destination)
         }
     }
