@@ -1,7 +1,9 @@
 import Testing
 import CoreGraphics
 import Foundation
+import ImageIO
 import StitchKit
+import Synchronization
 @testable import Seamly
 
 /// Regression coverage for defects found across two rounds of review of the `HomeView` shell
@@ -34,8 +36,8 @@ struct CaptureModelRegressionTests {
         let model = CaptureModel(appContainer: app, groupContainer: nil)
 
         // Seed a capture that will fail to assemble: a manifest whose keyframe files don't
-        // exist on disk (mirrors `BroadcastImportTests`' "no real pixel bytes" setup), so
-        // `StitchAssembler.composite` throws and the capture lands at `.failed`.
+        // exist on disk (mirrors `BroadcastImportTests`' "no real pixel bytes" setup), so Rust's
+        // preview fails and the capture lands at `.failed`.
         let store = SessionStore(containerURL: app)
         let failingID = UUID()
         _ = try store.createFolder(for: failingID)
@@ -47,7 +49,8 @@ struct CaptureModelRegressionTests {
             Keyframe(filename: "missing-0.bgra", pixelWidth: 10, pixelHeight: 10, index: 0),
             Keyframe(filename: "missing-1.bgra", pixelWidth: 10, pixelHeight: 10, index: 1)
         ]
-        try store.writeManifest(failing)
+        failing.seams = [Seam(fromIndex: 0, provisionalDy: 5, confidence: 0.9)]
+        try store.writeAppStitch(failing)
 
         await model.refresh()   // assembles the seeded session; it fails (files don't exist)
         let phaseAfterSeed = try #require(model.captures.first { $0.id == failingID }).phase
@@ -71,7 +74,8 @@ struct CaptureModelRegressionTests {
             try KeyframeIO.writeRaw(image, to: arrivingFolder.appendingPathComponent(name))
             arriving.keyframes.append(Keyframe(filename: name, pixelWidth: image.width, pixelHeight: image.height, index: i))
         }
-        try store.writeManifest(arriving)
+        arriving.seams = (0..<(bigImages.count - 1)).map { Seam(fromIndex: $0, provisionalDy: 1400, confidence: 0.9) }
+        try store.writeAppStitch(arriving)
 
         // A real, unrelated photo import — a genuine new arrival. `reload()` (inside
         // `importPhotos`) picks up *both* stray sessions now sitting on disk — the failed one
@@ -138,7 +142,7 @@ struct CaptureModelRegressionTests {
 
         let model = CaptureModel(appContainer: app, groupContainer: nil)
 
-        // A manifest whose keyframe files don't exist, so `StitchAssembler.composite` throws.
+        // A manifest whose keyframe files don't exist, so Rust's preview fails.
         let store = SessionStore(containerURL: app)
         let failingID = UUID()
         _ = try store.createFolder(for: failingID)
@@ -150,7 +154,8 @@ struct CaptureModelRegressionTests {
             Keyframe(filename: "missing-0.bgra", pixelWidth: 10, pixelHeight: 10, index: 0),
             Keyframe(filename: "missing-1.bgra", pixelWidth: 10, pixelHeight: 10, index: 1)
         ]
-        try store.writeManifest(failing)
+        failing.seams = [Seam(fromIndex: 0, provisionalDy: 5, confidence: 0.9)]
+        try store.writeAppStitch(failing)
 
         await model.refresh()
         let failedPhase = try #require(model.captures.first { $0.id == failingID }).phase
@@ -384,5 +389,58 @@ struct CaptureModelRegressionTests {
         #expect(relaunched.sources.isEmpty)
         let folder = root.url.appendingPathComponent("source-images/\(set.id.uuidString)")
         #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    /// A preview that fails is a display problem, not a lost capture: the Stitch stays saved and
+    /// listed, and the next assembly draws it.
+    @Test func previewFailureLeavesTheStitchSavedAndRetryable() async throws {
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        let service = RustStitchService(appContainer: root.url)
+        let failing = Mutex(true)
+        let model = CaptureModel(appContainer: root.url, groupContainer: nil, stitchService: service,
+                                 renderPreview: { id in
+                                     if failing.withLock({ $0 }) {
+                                         throw StitchServiceError.renderFailed(detail: "test")
+                                     }
+                                     return try await service.renderPreview(id: id)
+                                 })
+
+        await model.importFrames(SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        let capture = try #require(model.captures.first)
+        guard case .failed = capture.phase else {
+            Issue.record("a failed preview must show as failed, not \(capture.phase)")
+            return
+        }
+        #expect(capture.proxy == nil)
+        #expect(try service.listLibrary().stitches.map(\.session.id) == [capture.id], "still saved")
+
+        failing.withLock { $0 = false }
+        await model.assemble(capture.id)
+
+        let ready = try #require(model.captures.first { $0.id == capture.id })
+        #expect(ready.phase == .ready)
+        let proxy = try #require(ready.proxy)
+        #expect(proxy.width == ready.placement.width)
+        #expect(proxy.height == ready.placement.totalHeight)
+    }
+
+    @Test func exportPNGWritesATaggedFile() async throws {
+        let root = try TemporaryDirectory()
+        defer { root.remove() }
+        let model = CaptureModel(appContainer: root.url, groupContainer: nil)
+        await model.importFrames(SourceImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .photos)
+        let capture = try #require(model.captures.first)
+
+        let url = try await model.exportPNG(capture.id)
+        defer { try? FileManager.default.removeItem(at: url) /* best-effort temp cleanup */ }
+
+        #expect(url.pathExtension == "png")
+        let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == capture.placement.width)
+        #expect(image.height == capture.placement.totalHeight)
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData())
+        #expect(image.colorSpace?.copyICCData() == sRGB, "tagged with the Stitch's own profile")
     }
 }

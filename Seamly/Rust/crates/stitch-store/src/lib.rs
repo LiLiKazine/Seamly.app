@@ -10,6 +10,7 @@ mod source_set;
 
 pub use library::{ItemId, Library, LibraryEntry};
 pub use manifest::ManifestError;
+pub use render::Preview;
 #[cfg(feature = "fault-injection")]
 pub use repository::Hooks;
 pub use repository::{StitchRepository, StitchRevision, StitchSnapshot, StoreError};

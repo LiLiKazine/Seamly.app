@@ -50,7 +50,9 @@ struct SourceImportTests {
             try KeyframeIO.writeRaw(img, to: folder.appendingPathComponent(name))
             session.keyframes.append(Keyframe(filename: name, pixelWidth: img.width, pixelHeight: img.height, index: i))
         }
-        try store.writeManifest(session)
+        // A saved Stitch is one chain: every consecutive pair has a seam. `slices` steps 140 px.
+        session.seams = (0..<(images.count - 1)).map { Seam(fromIndex: $0, provisionalDy: 140, confidence: 0.9) }
+        try store.writeAppStitch(session)
         return (store, id, folder)
     }
 

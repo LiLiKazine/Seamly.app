@@ -38,24 +38,16 @@ struct Capture: Identifiable {
     /// Downscaled proxy for on-screen display (never the full-res stitch).
     var proxy: CGImage?
 
-    /// The composite's layout, walked ONCE per capture value rather than per property read.
-    ///
-    /// `placement` was computed, and `pixelSize`, `findings`, `flaggedCount` and
-    /// `displayMarks` each re-derived it — so one `ReviewScreen` body pass walked the manifest
-    /// about nine times, on the main actor, and a pinch did that on every gesture tick because
-    /// `zoom` is `@State`. Each walk sorts the keyframes and resolves chrome per frame.
-    ///
-    /// Storing it is safe precisely because `session` is a `let`: a capture value's geometry
-    /// cannot change under it, and any real change builds a new `Capture`. There is nothing to
-    /// invalidate.
+    /// Where Rust draws every strip, from the same opened manifest as `session`. A capture
+    /// value's geometry cannot change under it: any real change builds a new `Capture`.
     let placement: Placement
 
-    init(session: StitchSession, folder: URL, phase: Phase = .processing, proxy: CGImage? = nil) {
-        self.session = session
+    init(opened: OpenedStitch, folder: URL, phase: Phase = .processing, proxy: CGImage? = nil) {
+        self.session = opened.session
+        self.placement = opened.placement
         self.folder = folder
         self.phase = phase
         self.proxy = proxy
-        self.placement = Compositor(refinementDelta: 0).placement(session)
     }
 
     var id: UUID { session.id }
@@ -124,8 +116,8 @@ final class CaptureModel {
     private let stitchService: any StitchServicing
     /// Opens and repairs of one Stitch in this window, oldest first; see `inOrder(_:_:)`.
     private var stitchQueue: [UUID: [CheckedContinuation<Void, Never>]] = [:]
-    /// Composites a session and downscales it to its display proxy, off the main actor.
-    private let renderPreview: @Sendable (StitchSession, URL) async throws -> CGImage
+    /// Rust's preview of a saved Stitch, at most 4096 px tall.
+    private let renderPreview: @Sendable (UUID) async throws -> CGImage
     /// Guards `refresh()` against overlapping scans — see `refresh()`.
     private var isRefreshing = false
     private var refreshQueued = false
@@ -137,7 +129,7 @@ final class CaptureModel {
             try await store.stage(images, origin: origin)
         },
         stitchService: (any StitchServicing)? = nil,
-        renderPreview: @escaping @Sendable (StitchSession, URL) async throws -> CGImage = CaptureModel.renderPreview
+        renderPreview: (@Sendable (UUID) async throws -> CGImage)? = nil
     ) {
         let diagnostics = Diagnostics(containerURL: groupContainer, category: .app)
         let service = stitchService ?? RustStitchService(appContainer: appContainer)
@@ -150,13 +142,9 @@ final class CaptureModel {
         self.groupContainer = groupContainer
         self.diag = diagnostics
         self.stitchService = service
-        self.renderPreview = renderPreview
-    }
-
-    /// The draw path's frozen-geometry composite, downscaled for display. The init parameter
-    /// exists so a test can hold a render in flight; production always uses this.
-    nonisolated static func renderPreview(_ session: StitchSession, in folder: URL) async throws -> CGImage {
-        StitchAssembler.makeProxy(try StitchAssembler.composite(session, in: folder))
+        // The parameter exists so a test can hold or fail a render; production always draws
+        // through the service.
+        self.renderPreview = renderPreview ?? { id in try await service.renderPreview(id: id) }
     }
 
     /// App-owned storage under Application Support.
@@ -472,7 +460,7 @@ final class CaptureModel {
         }
         let existing = Dictionary(uniqueKeysWithValues: captures.map { ($0.id, $0) })
         captures = listing.stitches.map { opened in
-            existing[opened.session.id] ?? Capture(session: opened.session, folder: stitchFolder(opened.session.id))
+            existing[opened.session.id] ?? Capture(opened: opened, folder: stitchFolder(opened.session.id))
         }
         sources = listing.sources
     }
@@ -489,15 +477,16 @@ final class CaptureModel {
     func assemble(_ id: UUID, announce: Bool = false, importAttempt: UUID? = nil) async {
         guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
         let session = captures[index].session
-        let folder = captures[index].folder
         captures[index].phase = .processing
         if announce { arrivalAssemblyCount += 1 }
         defer { if announce { arrivalAssemblyCount -= 1 } }
 
+        // Rust draws the Stitch as saved. If another window saved a newer version meanwhile, the
+        // proxy is of that one; the next open adopts it and assembles again.
         let render = renderPreview
         let result: Result<CGImage, Error> = await Task.detached {
             do {
-                return .success(try await render(session, folder))
+                return .success(try await render(id))
             } catch {
                 return .failure(error)
             }
@@ -543,23 +532,36 @@ final class CaptureModel {
         }
     }
 
-    /// Composite the full-resolution image on demand (for export, not display).
-    func fullComposite(_ id: UUID) async throws -> CGImage {
-        guard let capture = captures.first(where: { $0.id == id }) else { throw CaptureError.notFound }
-        let session = capture.session, folder = capture.folder
-        let diag = self.diag
-        let result: Result<CGImage, Error> = await Task.detached {
-            do { return .success(try StitchAssembler.composite(session, in: folder)) }
-            catch { return .failure(error) }
-        }.value
-        // Log *and* rethrow: Diagnostics is the only window into a device failure, but the
-        // user must still be told what actually went wrong. The log keeps the raw error — a
-        // bare Swift enum prints its case name here, which `localizedDescription` would throw
-        // away for a bridged placeholder.
-        if case .failure(let error) = result {
-            diag.log("fullComposite: \(session.id.uuidString.prefix(8)) FAILED: \(error) (\(error.localizedDescription))")
+    /// Rust writes the Stitch as saved to a PNG in the temp folder, tagged with its own profile.
+    func exportPNG(_ id: UUID) async throws -> URL {
+        let url = Self.exportURL(id, extension: "png")
+        try await export(id, operation: "exportPNG") { try await $0.exportPNG(id: id, to: url) }
+        return url
+    }
+
+    /// Rust writes the Stitch as saved to a paginated PDF in the temp folder, for sharing.
+    func exportPDF(_ id: UUID) async throws -> URL {
+        let url = Self.exportURL(id, extension: "pdf")
+        try await export(id, operation: "exportPDF") { _ = try await $0.exportPDF(id: id, to: url) }
+        return url
+    }
+
+    private static func exportURL(_ id: UUID, extension pathExtension: String) -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("Seamly-\(id.uuidString).\(pathExtension)")
+    }
+
+    /// Log *and* rethrow: Diagnostics is the only window into a device failure, but the user must
+    /// still be told what went wrong, through `CaptureCondition`.
+    private func export(_ id: UUID, operation: String,
+                        _ write: @Sendable (any StitchServicing) async throws -> Void) async throws {
+        guard captures.contains(where: { $0.id == id }) else { throw CaptureError.notFound }
+        do {
+            try await write(stitchService)
+        } catch {
+            handleStitchServiceFailure(error, id: id, operation: operation)
+            throw error
         }
-        return try result.get()
     }
 
     /// Load the two full-resolution keyframes either side of a join, off the main actor.
@@ -589,28 +591,6 @@ final class CaptureModel {
         // and the caller still has to tell the user what went wrong in their own language.
         if case .failure(let error) = result {
             diag.log("joinFrames: \(session.id.uuidString.prefix(8)) join \(joinIndex) FAILED: \(error) (\(error.localizedDescription))")
-        }
-        return try result.get()
-    }
-
-    /// Render the capture to a PDF in a temp file for sharing.
-    func exportPDF(_ id: UUID) async throws -> URL {
-        guard let capture = captures.first(where: { $0.id == id }) else { throw CaptureError.notFound }
-        let session = capture.session, folder = capture.folder
-        let diag = self.diag
-        let result: Result<URL, Error> = await Task.detached {
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Seamly-\(session.id.uuidString).pdf")
-            do {
-                try StitchAssembler.writePDF(session, in: folder, to: url)
-                return .success(url)
-            } catch {
-                return .failure(error)
-            }
-        }.value
-        // Raw error first, for the same reason as `fullComposite`.
-        if case .failure(let error) = result {
-            diag.log("exportPDF: \(session.id.uuidString.prefix(8)) FAILED: \(error) (\(error.localizedDescription))")
         }
         return try result.get()
     }
@@ -711,7 +691,7 @@ final class CaptureModel {
         do {
             (opened, changed) = try await inOrder(id) {
                 let opened = try await service.openStitch(id: id)
-                return (opened, adopt(opened.session))
+                return (opened, adopt(opened))
             }
         } catch {
             handleStitchServiceFailure(error, id: id, operation: "openStitch")
@@ -739,7 +719,7 @@ final class CaptureModel {
         do {
             (saved, changed) = try await inOrder(id) {
                 let saved = try await service.applyRepair(id: id, revision: revision, batch: batch)
-                return (saved, adopt(saved.session))
+                return (saved, adopt(saved))
             }
         } catch {
             handleStitchServiceFailure(error, id: id, operation: "applyRepair")
@@ -772,16 +752,17 @@ final class CaptureModel {
         return try await body()
     }
 
-    /// Replace the cached capture with `session` when they differ, keeping the old proxy on screen
-    /// until the new one is ready. A Stitch this window has not listed yet is picked up by a
-    /// reload. Returns whether the capture now needs (silent) re-assembly.
-    private func adopt(_ session: StitchSession) -> Bool {
-        guard let index = captures.firstIndex(where: { $0.id == session.id }) else {
+    /// Replace the cached capture with `opened` when its session differs, keeping the old proxy on
+    /// screen until the new one is ready. A Stitch this window has not listed yet is picked up by
+    /// a reload. Returns whether the capture now needs (silent) re-assembly.
+    private func adopt(_ opened: OpenedStitch) -> Bool {
+        let id = opened.session.id
+        guard let index = captures.firstIndex(where: { $0.id == id }) else {
             reload()
-            return captures.contains { $0.id == session.id }
+            return captures.contains { $0.id == id }
         }
-        guard captures[index].session != session else { return false }
-        captures[index] = Capture(session: session, folder: captures[index].folder,
+        guard captures[index].session != opened.session else { return false }
+        captures[index] = Capture(opened: opened, folder: captures[index].folder,
                                   phase: .processing, proxy: captures[index].proxy)
         return true
     }

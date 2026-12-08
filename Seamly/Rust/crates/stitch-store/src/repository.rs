@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError, Weak};
 
 use sha2::{Digest, Sha256};
-use stitch_core::render::RenderError;
+use stitch_core::render::{self, Layout, RenderError};
 use stitch_core::{
     PlanError, RepairBatch, RepairError, RepairableJoin, SavedStitch, SourceSetId, StitchId,
 };
@@ -63,22 +63,30 @@ impl fmt::Display for StitchRevision {
     }
 }
 
-/// One saved Stitch as read from disk, with what a person can repair and the revision a save
-/// must name.
+/// One saved Stitch as read from disk, with what a person can repair, where every strip of it is
+/// drawn, and the revision a save must name.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StitchSnapshot {
     pub stitch: SavedStitch,
     pub joins: Vec<RepairableJoin>,
+    /// The renderer's own layout, so whatever marks a join on screen marks it where it is drawn.
+    pub layout: Layout,
     pub revision: StitchRevision,
 }
 
 impl StitchSnapshot {
-    pub(crate) fn new(stitch: SavedStitch, bytes: &[u8]) -> Self {
-        Self {
+    /// A Stitch that cannot be laid out cannot be drawn, so it is not a Stitch this store hands out.
+    pub(crate) fn new(stitch: SavedStitch, bytes: &[u8]) -> Result<Self, StoreError> {
+        let layout = render::layout(&stitch).map_err(|error| StoreError::Render {
+            id: stitch.id,
+            error,
+        })?;
+        Ok(Self {
             joins: stitch.repairable_joins(),
+            layout,
             revision: StitchRevision::of(bytes),
             stitch,
-        }
+        })
     }
 }
 
@@ -256,7 +264,7 @@ impl StitchRepository {
         let bytes = read_manifest(&self.folder(id), id)?;
         let stitch =
             manifest::decode(&bytes).map_err(|error| StoreError::Unreadable { id, error })?;
-        Ok(StitchSnapshot::new(stitch, &bytes))
+        StitchSnapshot::new(stitch, &bytes)
     }
 
     /// Applies one batch to the Stitch at `expected` and publishes it by atomic replacement.
@@ -298,6 +306,8 @@ impl StitchRepository {
             id,
             source: io::Error::new(io::ErrorKind::InvalidData, error),
         })?;
+        // Built before anything is written: a repair that cannot be drawn is never saved.
+        let snapshot = StitchSnapshot::new(repaired, &new_bytes)?;
 
         sweep_leftover_temps(&folder);
         // The folder vanishing after the reread (a delete racing this save) is a missing Stitch,
@@ -315,7 +325,7 @@ impl StitchRepository {
             return Err(StoreError::Cancelled);
         }
         temp.publish(&folder.join(MANIFEST)).map_err(write_failed)?;
-        Ok(StitchSnapshot::new(repaired, &new_bytes))
+        Ok(snapshot)
     }
 
     pub(crate) fn folder(&self, id: StitchId) -> PathBuf {

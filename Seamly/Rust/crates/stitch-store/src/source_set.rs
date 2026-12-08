@@ -277,6 +277,11 @@ impl StitchRepository {
             id,
             source: io::Error::new(io::ErrorKind::InvalidData, error),
         })?;
+        // What will be saved, as it reads back (the manifest orders chrome by frame id), built
+        // before anything is written: a Stitch that cannot be drawn is never saved.
+        let saved =
+            manifest::decode(&bytes).map_err(|error| StoreError::Unreadable { id, error })?;
+        let snapshot = StitchSnapshot::new(saved, &bytes)?;
         let sessions = self.container.join(SESSIONS);
         fs::create_dir_all(&sessions).map_err(io("the sessions folder could not be created"))?;
         let staged = HiddenFolder::create(&sessions, "stitch")
@@ -303,10 +308,7 @@ impl StitchRepository {
         staged
             .publish(&self.folder(id))
             .map_err(io("could not be moved into place"))?;
-        // What was saved, as it reads back: the manifest orders chrome by frame id.
-        let saved =
-            manifest::decode(&bytes).map_err(|error| StoreError::Unreadable { id, error })?;
-        Ok(StitchSnapshot::new(saved, &bytes))
+        Ok(snapshot)
     }
 
     /// Removes a set whose Stitch is saved. Not an error when it fails: the Stitch, which is

@@ -1,15 +1,20 @@
 import Testing
 import CoreGraphics
+import CryptoKit
 import Foundation
 import ImageIO
 import StitchKit
 @testable import Seamly
 
-/// Rust's PNG and PDF of a saved Stitch against what `StitchAssembler` drew from the same saved
-/// Stitch, over real fixture sets: the same size, the same colour space and the same bytes.
+/// Rust's preview, PNG and PDF of real fixture sets.
+///
+/// Each PNG's pixels are pinned by digest. The digests were taken from renders that were
+/// byte-identical to the retired Swift `Compositor`'s (commit cf965d1, which compared the two
+/// directly), so they carry that parity forward. A change to the planner that moves a join
+/// changes a digest too: `SourcePlanningParityTests` says whether the geometry moved on purpose.
 ///
 /// With `SEAMLY_DUMP_RENDERS` naming a folder (`TEST_RUNNER_SEAMLY_DUMP_RENDERS` through
-/// `xcodebuild`), each Rust PNG is also written there as `<fixture>.png`, to be looked at.
+/// `xcodebuild`), each PNG is also written there as `<fixture>.png`, to be looked at.
 @Suite(.serialized)
 struct RenderParityTests {
 
@@ -17,6 +22,8 @@ struct RenderParityTests {
         let folder: String
         let prefix: String
         var displayP3 = false
+        /// SHA-256 of the PNG drawn 1:1 into premultiplied BGRA in its own colour space.
+        let digest: String
 
         var testDescription: String {
             "\(folder)\(prefix.isEmpty ? "" : "-\(prefix)")\(displayP3 ? "-p3" : "")"
@@ -25,17 +32,17 @@ struct RenderParityTests {
 
     // wechat and baidu are disconnected under the Rust planner, so they have no Stitch to draw.
     static let fixtures: [Fixture] = [
-        .init(folder: "Example", prefix: ""),
-        .init(folder: "Screenshots", prefix: ""),
-        .init(folder: "Screenshots2", prefix: ""),
-        .init(folder: "Screenshots3", prefix: ""),
-        .init(folder: "Screenshots4", prefix: ""),
-        .init(folder: "RealDevice", prefix: "youtube"),
-        .init(folder: "Screenshots", prefix: "", displayP3: true),
+        .init(folder: "Example", prefix: "", digest: "ec4ff5491c9c3a9e23cc077575dec773f7669d357c9bc92ed424158ab042a2fd"),
+        .init(folder: "Screenshots", prefix: "", digest: "0b0806f4095a1319432038f931844fc28fc51f1d5674c86e61d5b4d234adc594"),
+        .init(folder: "Screenshots2", prefix: "", digest: "a034274989b8435d6852b5210b11879e46841319cf4e2d7c1fa9f3575ad864d5"),
+        .init(folder: "Screenshots3", prefix: "", digest: "1aa4894fd45fcc5c4b894cb6b6589c405a37756828df5869be4253773469cbdd"),
+        .init(folder: "Screenshots4", prefix: "", digest: "3b7a474e8b93dec8e14d4c35b90a5306f6acc2f46e5842ad2d0fc51bb199f56d"),
+        .init(folder: "RealDevice", prefix: "youtube", digest: "d62b9bbf2bf743a4ef76da021abf2a3fe4e8a9a5e12236a65a98288d1fda61d4"),
+        .init(folder: "Screenshots", prefix: "", displayP3: true, digest: "64fa2f9db6dbd7c7cb3e26b696ef13a862dba84c991fa63897e4f38aa0a5501a"),
     ]
 
     @Test(arguments: fixtures)
-    func rustDrawsWhatStitchAssemblerDrew(_ fixture: Fixture) async throws {
+    func rustDrawsTheFixtureAsPinned(_ fixture: Fixture) async throws {
         let container = try TemporaryDirectory()
         defer { container.remove() }
         let service = RustStitchService(appContainer: container.url)
@@ -45,40 +52,44 @@ struct RenderParityTests {
         let staged = try await store.stage(images, origin: .photos)
         let opened = try await service.stitchSource(id: staged.id)
         let session = opened.session
-        let folder = container.url.appendingPathComponent("sessions/\(session.id.uuidString)", isDirectory: true)
-        #expect(session.colorSpaceName == (fixture.displayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB) as String)
+        let spaceName = (fixture.displayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB) as String
+        #expect(session.colorSpaceName == spaceName)
+        let space = try #require(CGColorSpace(name: spaceName as CFString))
 
         let pngURL = container.url.appendingPathComponent("rust.png")
         try await service.exportPNG(id: session.id, to: pngURL)
-        let rust = try Self.decode(pngURL)
-        let swift = try StitchAssembler.composite(session, in: folder)
         if let dump = RenderDump(environment: ProcessInfo.processInfo.environment) {
             try dump.write(pngURL, as: fixture.testDescription)
         }
+        let png = try Self.decode(pngURL)
+        #expect(png.width == opened.placement.width)
+        #expect(png.height == opened.placement.totalHeight)
+        #expect(png.colorSpace?.name as String? == spaceName)
+        #expect(png.colorSpace?.copyICCData() == space.copyICCData())
+        let pixels = try Self.pixels(png, in: space)
+        let digest = SHA256.hash(data: Data(pixels)).map { String(format: "%02x", $0) }.joined()
+        #expect(digest == fixture.digest, "\(fixture.testDescription) digest: \(digest)")
 
-        #expect(rust.width == swift.width)
-        #expect(rust.height == swift.height)
-        let rustSpace = try #require(rust.colorSpace)
-        let swiftSpace = try #require(swift.colorSpace)
-        #expect(rustSpace.name == swiftSpace.name, "\(String(describing: rustSpace.name)) vs \(String(describing: swiftSpace.name))")
-        #expect(rustSpace.copyICCData() == swiftSpace.copyICCData())
-        let rustBytes = try Self.pixels(rust, in: swiftSpace)
-        let swiftBytes = try Self.pixels(swift, in: swiftSpace)
-        #expect(rustBytes == swiftBytes, "\(Self.firstDifference(rustBytes, swiftBytes, width: swift.width))")
+        // The preview is the same image, no taller than 4096 px, in the same colour space.
+        let preview = try await service.renderPreview(id: session.id)
+        let height = min(4096, png.height)
+        #expect(preview.height == height)
+        #expect(preview.width == max(1, png.width * height / png.height))
+        #expect(preview.colorSpace?.copyICCData() == space.copyICCData())
 
-        let rustPDF = container.url.appendingPathComponent("rust.pdf")
-        let swiftPDF = container.url.appendingPathComponent("swift.pdf")
-        let pages = try await service.exportPDF(id: session.id, to: rustPDF)
-        try StitchAssembler.writePDF(session, in: folder, to: swiftPDF)
-        let rustDocument = try #require(CGPDFDocument(rustPDF as CFURL), "Rust's PDF must open")
-        let swiftDocument = try #require(CGPDFDocument(swiftPDF as CFURL))
-        #expect(pages == rustDocument.numberOfPages)
-        #expect(rustDocument.numberOfPages == swiftDocument.numberOfPages)
-        #expect(Self.mediaBoxes(rustDocument) == Self.mediaBoxes(swiftDocument))
-        // The first page, drawn back, is the top of the image and upright.
-        let page = try Self.drawFirstPage(rustDocument, in: swiftSpace)
-        let top = Array(swiftBytes.prefix(page.count))
-        #expect(Self.maxDifference(page, top) <= 1, "Rust's PDF page 1 against the PNG's top rows")
+        // The PDF pages at 14 400 points, and its first page drawn back is the PNG's top, upright.
+        let pdfURL = container.url.appendingPathComponent("rust.pdf")
+        let pages = try await service.exportPDF(id: session.id, to: pdfURL)
+        let document = try #require(CGPDFDocument(pdfURL as CFURL), "Rust's PDF must open")
+        #expect(pages == document.numberOfPages)
+        let limit = 14_400
+        let expectedBoxes = stride(from: 0, to: png.height, by: limit).map {
+            CGRect(x: 0, y: 0, width: png.width, height: min(limit, png.height - $0))
+        }
+        #expect(Self.mediaBoxes(document) == expectedBoxes)
+        let page = try Self.drawFirstPage(document, in: space)
+        #expect(Self.maxDifference(page, Array(pixels.prefix(page.count))) <= 1,
+                "Rust's PDF page 1 against the PNG's top rows")
     }
 
     @Test func dumpRendersOnlyWhenAsked() throws {
@@ -157,11 +168,6 @@ struct RenderParityTests {
         return zip(a, b).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
     }
 
-    static func firstDifference(_ a: [UInt8], _ b: [UInt8], width: Int) -> String {
-        guard a.count == b.count else { return "sizes \(a.count) vs \(b.count)" }
-        guard let i = zip(a, b).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset else { return "equal" }
-        return "first difference at row \(i / 4 / width), column \(i / 4 % width): \(a[i]) vs \(b[i])"
-    }
 }
 
 /// Where the fixture renders go when someone asked to look at them.

@@ -41,8 +41,23 @@ struct CaptureFindingsTests {
         return s
     }
 
+    /// Rust's layout of `session(...)`: no bars, every join at the same `dy`, so frame 0 is drawn
+    /// whole and each later frame contributes its last `dy` rows.
+    private func placement(_ s: StitchSession) -> Placement {
+        let height = s.keyframes[0].pixelHeight
+        let dy = s.seams.first?.provisionalDy ?? 0
+        let spans = s.keyframes.map { kf in
+            kf.index == 0
+                ? Placement.Span(keyframeIndex: 0, srcY: 0, height: height, destY: 0)
+                : Placement.Span(keyframeIndex: kf.index, srcY: height - dy, height: dy,
+                                 destY: height + dy * (kf.index - 1))
+        }
+        return Placement(width: s.keyframes[0].pixelWidth,
+                         totalHeight: height + dy * (s.keyframes.count - 1), spans: spans)
+    }
+
     private func findings(_ s: StitchSession) -> [Finding] {
-        CaptureFindings.all(in: s, placement: Compositor(refinementDelta: 0).placement(s))
+        CaptureFindings.all(in: s, placement: placement(s))
     }
 
     // MARK: - What becomes a finding
@@ -116,7 +131,7 @@ struct CaptureFindingsTests {
     @Test func everyJoinIsMarkedAndOnlyDoubtIsNumbered() {
         let s = session(count: 5, flagged: [2])
         let marks = CaptureMarks.all(
-            in: s, placement: Compositor(refinementDelta: 0).placement(s), findings: findings(s)
+            in: s, placement: placement(s), findings: findings(s)
         )
         #expect(marks.count == 4, "four joins in a five-frame capture")
         #expect(marks.filter { $0.kind == .confident }.count == 3)
@@ -126,7 +141,7 @@ struct CaptureFindingsTests {
     @Test func aMarksNumberIsItsFindingsNumber() throws {
         let s = session(count: 6, flagged: [1, 4])
         let all = findings(s)
-        let marks = CaptureMarks.all(in: s, placement: Compositor(refinementDelta: 0).placement(s), findings: all)
+        let marks = CaptureMarks.all(in: s, placement: placement(s), findings: all)
         for f in all {
             let mark = try #require(marks.first { $0.n == f.n })
             #expect(abs(mark.atPct - f.atPct) < 1e-9, "marker \(f.n) is not where finding \(f.n) is")

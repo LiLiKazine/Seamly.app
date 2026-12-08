@@ -65,6 +65,10 @@ class ForwardingStitchService: StitchServicing, @unchecked Sendable {
         try await real.applyRepair(id: id, revision: revision, batch: batch)
     }
 
+    func renderPreview(id: UUID) async throws -> CGImage {
+        try await real.renderPreview(id: id)
+    }
+
     func exportPNG(id: UUID, to url: URL) async throws {
         try await real.exportPNG(id: id, to: url)
     }
@@ -140,5 +144,16 @@ struct TemporaryDirectory {
     func remove() {
         // Best-effort temp cleanup; a leftover directory cannot affect another test.
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+extension SessionStore {
+    /// Test-only seeding of the app container in the layout Rust's store reads: the manifest, plus
+    /// the `profile.icc` every Rust render is tagged with (named by the session's colour space).
+    func writeAppStitch(_ session: StitchSession) throws {
+        try writeManifest(session)
+        let name = session.colorSpaceName ?? CGColorSpace.sRGB as String
+        let icc = try #require(CGColorSpace(name: name as CFString)?.copyICCData(), "no ICC for \(name)")
+        try (icc as Data).write(to: folder(for: session.id).appendingPathComponent("profile.icc"))
     }
 }

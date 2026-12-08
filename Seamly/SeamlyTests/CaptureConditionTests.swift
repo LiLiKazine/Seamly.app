@@ -128,13 +128,11 @@ struct CaptureConditionTests {
 
     /// Every error the pipeline can hand us is a plain `Error` enum with no `LocalizedError`
     /// conformance, so `localizedDescription` bridges it to "The operation couldn't be
-    /// completed. (StitchKit.Compositor.CompositorError error 1.)" — which is what a user saw
+    /// completed. (StitchKit.KeyframeIO.IOError error 1.)" — which is what a user saw
     /// on the screen a failed capture navigates to *automatically*. Every known case must read
     /// as a sentence, and none of them may leak a type name or pipeline vocabulary.
     @Test func knownPipelineErrorsReadAsPlainEnglish() {
         let errors: [Error] = [
-            Compositor.CompositorError.noKeyframes,
-            Compositor.CompositorError.contextFailure,
             KeyframeIO.IOError.decodeFailed,
             KeyframeIO.IOError.encodeFailed,
             KeyframeIO.IOError.sizeMismatch,

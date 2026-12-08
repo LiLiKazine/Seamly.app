@@ -1,6 +1,7 @@
 import Testing
 import CoreGraphics
 import Foundation
+import ImageIO
 import StitchKit
 import Synchronization
 @testable import Seamly
@@ -207,9 +208,9 @@ struct StitchRepairCoordinationTests {
         defer { fixture.remove() }
         let gate = RenderGate()
         let a = CaptureModel(appContainer: fixture.container, groupContainer: nil,
-                             renderPreview: { session, folder in
+                             renderPreview: { [container = fixture.container] id in
                                  await gate.pass()
-                                 return try await CaptureModel.renderPreview(session, in: folder)
+                                 return try await RustStitchService(appContainer: container).renderPreview(id: id)
                              })
         await a.refresh()
         #expect(a.pendingResult == nil, "re-assembly of a stored capture is silent")
@@ -311,10 +312,10 @@ struct StitchRepairCoordinationTests {
     @Test func libraryScanAndRendererUseTheRustSavedStitch() async throws {
         let fixture = try CaptureFixture()
         defer { fixture.remove() }
-        let before = try StitchAssembler.composite(fixture.manifest(), in: fixture.folder)
         let a = CaptureModel(appContainer: fixture.container, groupContainer: nil)
         await a.refresh()
         let opened = try await a.openStitch(fixture.id)
+        let before = opened.placement.totalHeight
         let saved = try await a.applyRepair(fixture.id, revision: opened.revision,
                                             batch: fixture.adjustFirstJoin(to: 200))
 
@@ -326,11 +327,15 @@ struct StitchRepairCoordinationTests {
         #expect(listed.phase == .ready)
         #expect(SessionStore(containerURL: fixture.container).loadAll().first { $0.id == fixture.id } == saved.session)
 
-        // …and the Swift renderer draws the saved offset: join 0 moved 20 px further apart.
-        let after = try StitchAssembler.composite(saved.session, in: fixture.folder)
-        #expect(after.height - before.height == 200 - CaptureFixture.dy)
-        let exported = try await fresh.fullComposite(fixture.id)
-        #expect(exported.height == after.height)
+        // …and Rust draws the saved offset: join 0 moved 20 px further apart, in the placement,
+        // the preview and the exported file alike.
+        #expect(saved.placement.totalHeight - before == 200 - CaptureFixture.dy)
+        #expect(listed.proxy?.height == saved.placement.totalHeight)
+        let png = try await fresh.exportPNG(fixture.id)
+        defer { try? FileManager.default.removeItem(at: png) /* best-effort temp cleanup */ }
+        let source = try #require(CGImageSourceCreateWithURL(png as CFURL, nil))
+        let exported = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(exported.height == saved.placement.totalHeight)
     }
 
     @Test func savedStateSurvivesAPreviewFailure() async throws {
@@ -465,7 +470,7 @@ private struct CaptureFixture {
         session.keyframeChrome = session.keyframes.map {
             KeyframeChrome(keyframeID: $0.id, automatic: ChromeMeasurement(insets: .zero, confidence: 0.9))
         }
-        try store.writeManifest(session)
+        try store.writeAppStitch(session)
         self.id = id
         self.keyframes = session.keyframes
     }

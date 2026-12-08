@@ -41,8 +41,8 @@ public struct ScrollCaptureDriver: Sendable {
     // write-failure path (adapter skips the keyframe; see SampleHandler.commitKeyframe) this
     // leaves a permanent gap in kf-NNNN numbering and in session.keyframes[].index, instead of
     // the old inline behaviour of reusing the number on the next attempt. That's inert:
-    // downstream (Compositor) looks keyframes up by `index` value — a dictionary keyed by index,
-    // plus a sort by index — and never assumes the indices are contiguous.
+    // downstream, the app adopts the frames in manifest order and the Rust planner indexes the
+    // Stitch it saves afresh, so nothing assumes these indices are contiguous.
     private var keyframeIndex = 0
     // Most-recent processed frame, retained only so content scrolled past the last committed
     // keyframe can be banked as the trailing keyframe in finish().

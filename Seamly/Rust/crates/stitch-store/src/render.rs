@@ -9,11 +9,19 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use stitch_core::render::{self, FrameSource, Layout, RenderError};
+use stitch_core::render::{self, Bitmap, FrameSource, Layout, PREVIEW_MAX_HEIGHT, RenderError};
 use stitch_core::{Keyframe, StitchId, export};
 
 use crate::repository::{StitchRepository, StoreError};
 use crate::source_set::PROFILE;
+
+/// A Stitch drawn for the screen, with the profile its pixels are encoded in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    /// At most `PREVIEW_MAX_HEIGHT` rows, the full width scaled with it.
+    pub bitmap: Bitmap,
+    pub icc_profile: Vec<u8>,
+}
 
 /// A Stitch's frame files, read whole on each request.
 struct FolderFrames<'a> {
@@ -32,6 +40,23 @@ impl FrameSource for FolderFrames<'_> {
 }
 
 impl StitchRepository {
+    /// Draws the saved Stitch no taller than `PREVIEW_MAX_HEIGHT`, for display.
+    pub fn render_preview(&self, id: StitchId) -> Result<Preview, StoreError> {
+        let snapshot = self.open_stitch(id)?;
+        let folder = self.folder(id);
+        let icc_profile = self.profile(id, &folder)?;
+        let bitmap = render::render_preview(
+            &snapshot.layout,
+            &FolderFrames { folder: &folder },
+            PREVIEW_MAX_HEIGHT,
+        )
+        .map_err(|error| StoreError::Render { id, error })?;
+        Ok(Preview {
+            bitmap,
+            icc_profile,
+        })
+    }
+
     /// Writes the Stitch to `to` as a PNG tagged with its profile. A failure leaves no file.
     pub fn export_png(&self, id: StitchId, to: &Path) -> Result<(), StoreError> {
         self.export(id, to, |layout, frames, icc| {
@@ -53,31 +78,33 @@ impl StitchRepository {
         to: &Path,
         write: impl FnOnce(&Layout, &FolderFrames<'_>, &[u8]) -> Result<T, RenderError>,
     ) -> Result<T, StoreError> {
-        let stitch = self.open_stitch(id)?.stitch;
+        let layout = self.open_stitch(id)?.layout;
         let folder = self.folder(id);
-        let icc = read_profile(&folder).map_err(|source| StoreError::Io {
-            context: format!("Stitch {id}'s colour profile could not be read"),
-            source,
-        })?;
-        let rendered = icc.ok_or(RenderError::MissingProfile).and_then(|icc| {
-            let layout = render::layout(&stitch)?;
+        let rendered = self.profile(id, &folder).and_then(|icc| {
             write(&layout, &FolderFrames { folder: &folder }, &icc)
+                .map_err(|error| StoreError::Render { id, error })
         });
-        rendered.map_err(|error| {
+        if rendered.is_err() {
             // Best-effort: whether the write failed before creating the file or partway through,
             // the render error is the one to report, and the caller's temp folder sweeps whatever
             // a failed removal leaves.
             let _ = fs::remove_file(to);
-            StoreError::Render { id, error }
-        })
+        }
+        rendered
     }
-}
 
-/// The profile, or `None` when the Stitch has none.
-fn read_profile(folder: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(folder.join(PROFILE)) {
-        Ok(icc) => Ok(Some(icc)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    /// The Stitch's profile. Its pixels are meaningless without one, so none is an error.
+    fn profile(&self, id: StitchId, folder: &Path) -> Result<Vec<u8>, StoreError> {
+        match fs::read(folder.join(PROFILE)) {
+            Ok(icc) => Ok(icc),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(StoreError::Render {
+                id,
+                error: RenderError::MissingProfile,
+            }),
+            Err(source) => Err(StoreError::Io {
+                context: format!("Stitch {id}'s colour profile could not be read"),
+                source,
+            }),
+        }
     }
 }

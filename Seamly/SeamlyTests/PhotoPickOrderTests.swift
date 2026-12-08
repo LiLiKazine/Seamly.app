@@ -51,7 +51,7 @@ struct PhotoPickOrderTests {
             session.keyframes.append(Keyframe(filename: name, pixelWidth: image.width,
                                               pixelHeight: image.height, index: i))
         }
-        try store.writeManifest(session)
+        try store.writeAppStitch(session)
         return (session, folder)
     }
 

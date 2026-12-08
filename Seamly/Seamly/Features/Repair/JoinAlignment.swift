@@ -6,7 +6,7 @@ import Foundation
 /// The bounds and the content rows come from Rust (`StitchJoin`), which derives them from the
 /// compositor's own crop and offset rules and enforces them again on save — so the app no longer
 /// keeps a copy of that layout maths. What stays here is the one rule the preview has to draw:
-/// where `Compositor.plan` starts the lower frame for a given offset (`lowerSourceStart`). A preview
+/// where Rust's `render::layout` starts the lower frame for a given offset (`lowerSourceStart`). A preview
 /// that drifts from the export is how it starts promising something the exported image will not
 /// honour, so `JoinAlignmentTests` asserts a Rust-opened join against a real composite.
 ///
@@ -24,7 +24,7 @@ nonisolated struct JoinAlignment: Equatable {
     let lowerContentBottom: Int
     /// The lower frame's full height, including any bottom chrome.
     ///
-    /// Whether the strip *keeps* that chrome depends on where the join sits: `Compositor.plan`
+    /// Whether the strip *keeps* that chrome depends on where the join sits: Rust's `render::layout`
     /// appends the bottom chrome of a segment's **last** frame only, while every other frame stops
     /// at its content bottom. So for the final join in a segment this height is the finished
     /// image's own bottom edge; for an interior join the strip continues into the next frame
@@ -50,7 +50,7 @@ nonisolated struct JoinAlignment: Equatable {
         dy = join.dy
     }
 
-    /// The lower frame's first drawn row — `Compositor.plan`'s `sourceStart`, clamp included.
+    /// The lower frame's first drawn row — Rust's `render::layout`'s `sourceStart`, clamp included.
     var lowerSourceStart: Int {
         min(max(upperContentBottom - dy, lowerContentTop), lowerContentBottom)
     }

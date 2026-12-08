@@ -149,8 +149,7 @@ final class RepairQueueModel {
     /// something else.
     private func adoptOpened(_ snapshot: OpenedStitch) {
         opened = snapshot
-        let placement = Compositor(refinementDelta: 0).placement(snapshot.session)
-        findings = CaptureFindings.all(in: snapshot.session, placement: placement)
+        findings = CaptureFindings.all(in: snapshot.session, placement: snapshot.placement)
         position = startTarget.flatMap(startIndex(for:)) ?? 0
     }
 

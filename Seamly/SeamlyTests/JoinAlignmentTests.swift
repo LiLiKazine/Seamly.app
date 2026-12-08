@@ -1,6 +1,7 @@
 import Testing
 import CoreGraphics
 import Foundation
+import ImageIO
 import StitchKit
 @testable import Seamly
 
@@ -132,14 +133,14 @@ struct JoinAlignmentTests {
         #expect(alignment.dy == alignment.dyRange.lowerBound)
     }
 
-    // MARK: - Equivalence with the real compositor
+    // MARK: - Equivalence with the real renderer
 
-    /// The test that keeps the preview honest. Rust opens a saved two-frame Stitch; a real
-    /// `Compositor` composite of it must place the join exactly where `JoinAlignment(join:)` says
-    /// — checked two ways: the strip's height (a direct read-out of the placement) and the pixels
-    /// either side of the boundary. With and without chrome, because Rust derives the content rows.
+    /// The test that keeps the preview honest. Rust opens a saved two-frame Stitch; Rust's own PNG
+    /// of it must place the join exactly where `JoinAlignment(join:)` says — checked three ways:
+    /// the placement Rust returns, the strip's height, and the pixels either side of the boundary.
+    /// With and without chrome, because Rust derives the content rows.
     @Test(arguments: zip([0, 40], [0, 30]))
-    func theRealCompositorPlacesTheJoinWhereRustSaysItWill(top: Int, bottom: Int) async throws {
+    func rustDrawsTheJoinWhereItsJoinSaysItWill(top: Int, bottom: Int) async throws {
         let chrome = (top: top, bottom: bottom)
         let container = FileManager.default.temporaryDirectory
             .appendingPathComponent("align-\(UUID().uuidString)", isDirectory: true)
@@ -169,7 +170,7 @@ struct JoinAlignmentTests {
             try KeyframeIO.writeRaw(crop(source, y: i * 300, height: 600),
                                     to: folder.appendingPathComponent(keyframe.filename))
         }
-        try store.writeManifest(session)
+        try store.writeAppStitch(session)
 
         let opened = try await RustStitchService(appContainer: container).openStitch(id: session.id)
         let rustJoin = try #require(opened.joins.first { $0.fromIndex == 0 })
@@ -177,7 +178,11 @@ struct JoinAlignmentTests {
         #expect(alignment.upperContentBottom == 600 - chrome.bottom)
         #expect(alignment.lowerContentTop == chrome.top)
 
-        let image = try StitchAssembler.composite(opened.session, in: folder)
+        #expect(opened.placement.destY(forJoin: 0) == alignment.upperContentBottom)
+        let png = container.appendingPathComponent("join.png")
+        try await RustStitchService(appContainer: container).exportPNG(id: session.id, to: png)
+        let decoded = try #require(CGImageSourceCreateWithURL(png as CFURL, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(decoded, 0, nil))
 
         // The strip is: the upper frame down to its content's end, then the lower frame from
         // `lowerSourceStart` to its very bottom (content plus whatever bottom chrome it has).

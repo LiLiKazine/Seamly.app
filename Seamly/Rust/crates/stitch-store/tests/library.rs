@@ -560,3 +560,35 @@ fn a_saved_stitch_exports_from_its_own_folder() {
     ));
     assert!(!missing.exists(), "a failed export leaves no partial file");
 }
+
+#[test]
+fn a_saved_stitch_carries_its_layout_and_previews_from_its_folder() {
+    let container = Container::new();
+    let id = container.adopt(1, "2026-12-08T10:00:00Z", Origin::Photos, &[0, 55, 110]);
+    let saved = container.repository().stitch_source(id, || false).unwrap();
+    let layout = stitch_core::render::layout(&saved.stitch).unwrap();
+
+    // Where every join lands comes from the same rule that draws it, in every snapshot.
+    assert_eq!(saved.layout, layout);
+    assert_eq!(
+        container
+            .repository()
+            .open_stitch(stitch_id(1))
+            .unwrap()
+            .layout,
+        layout
+    );
+
+    let preview = container.repository().render_preview(stitch_id(1)).unwrap();
+    assert_eq!(preview.icc_profile, vec![0xAC; 64]);
+    assert_eq!(
+        (preview.bitmap.width, preview.bitmap.height),
+        (layout.width, layout.height),
+        "short enough to preview at full size"
+    );
+    assert_eq!(preview.bitmap.pixels[..WIDTH * 4], frame(0)[..WIDTH * 4]);
+    assert!(matches!(
+        container.repository().render_preview(stitch_id(9)),
+        Err(StoreError::NotFound { .. })
+    ));
+}

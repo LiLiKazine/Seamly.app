@@ -4,17 +4,12 @@ import StitchKit
 
 /// What a stored capture looks like to the interface.
 ///
-/// Everything here is derived, never stored: `Placement` loads no images and a re-derive costs
-/// a walk over the manifest, so there is nothing to invalidate and nothing to go stale after a
-/// repair. `refinementDelta: 0` matches `StitchAssembler.composite` — the manifest is the
-/// authority and the draw path never re-searches.
+/// Everything here is derived from the capture's session and Rust's `placement` of it, which
+/// arrive together from one opened manifest, so nothing can go stale after a repair.
 extension Capture {
-    /// The finished composite in source pixels — the width of a keyframe by the placed height.
+    /// The finished image in source pixels, as Rust draws it.
     var pixelSize: CGSize {
-        CGSize(
-            width: session.keyframes.first?.pixelWidth ?? 0,
-            height: placement.totalHeight
-        )
+        CGSize(width: placement.width, height: placement.totalHeight)
     }
 
     var findings: [Finding] {

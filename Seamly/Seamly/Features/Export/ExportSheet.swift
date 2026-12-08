@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreGraphics
 import UIKit
 
 /// Where a finished capture goes. Grouped image vs document, because that is the decision the
@@ -96,17 +95,13 @@ struct ExportSheet: View {
 
     private func saveToPhotos() {
         run {
-            let image = try await model.fullComposite(captureID)
-            try await Exporter.saveToPhotos(image)
+            try await Exporter.saveToPhotos(pngAt: try await model.exportPNG(captureID))
             status = "Saved to Photos."
         }
     }
 
     private func sharePNG() {
-        run {
-            let image = try await model.fullComposite(captureID)
-            shareItem = ShareItem(url: try Exporter.pngURL(image, name: "Seamly-\(captureID.uuidString)"))
-        }
+        run { shareItem = ShareItem(url: try await model.exportPNG(captureID)) }
     }
 
     private func sharePDF() {
@@ -115,8 +110,7 @@ struct ExportSheet: View {
 
     private func copy() {
         run {
-            let image = try await model.fullComposite(captureID)
-            Exporter.copyToPasteboard(image)
+            try Exporter.copyToPasteboard(pngAt: try await model.exportPNG(captureID))
             status = "Copied."
         }
     }

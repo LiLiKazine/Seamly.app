@@ -192,7 +192,7 @@ private struct Fixture {
             topTrim: 12, bottomTrim: 30, orderAssumed: true
         )
         id = session.id
-        try store.writeManifest(session)
+        try store.writeAppStitch(session)
         originalBytes = try Data(contentsOf: store.manifestURL(in: store.folder(for: session.id)))
     }
 

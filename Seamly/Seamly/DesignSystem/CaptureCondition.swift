@@ -147,7 +147,7 @@ nonisolated extension CaptureCondition {
     ///
     /// The pipeline's error types are plain `Error` enums with no `LocalizedError`
     /// conformance, so `localizedDescription` bridges them to *"The operation couldn't be
-    /// completed. (StitchKit.Compositor.CompositorError error 1.)"* — which is what a user saw
+    /// completed. (StitchKit.KeyframeIO.IOError error 1.)"* — which is what a user saw
     /// on the screen a failed capture navigates to automatically. `StitchKit` is the finished
     /// core and stays untouched, so the translation lives here, alongside the only other place
     /// that turns pipeline facts into user-facing language.
@@ -167,10 +167,6 @@ nonisolated extension CaptureCondition {
 
     static func message(for error: Error) -> String {
         switch error {
-        case Compositor.CompositorError.noKeyframes:
-            "There was nothing saved to put together."
-        case Compositor.CompositorError.contextFailure:
-            "There wasn't enough memory to build an image this long."
         case KeyframeIO.IOError.decodeFailed:
             "Some of the saved screens couldn't be read back."
         case KeyframeIO.IOError.encodeFailed:

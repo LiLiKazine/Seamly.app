@@ -128,6 +128,17 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   RealDevice youtube and a Display P3 copy of Screenshots: same size, colour-space name, ICC data
   and bytes; same PDF page count and media boxes; Rust's PDF page 1 drawn back within 1 of the PNG.
   `SeamlyBroadcast` no longer links `StitchBridge`.
+- Task 12: Swift shows and exports Rust's renders, and `Compositor` is gone. Every opened
+  snapshot carries Rust's `layout` (`OpenedStitch.placement`), so the margin marks and findings
+  are placed by the rule that draws the image; `Placement` moved into the app and `Capture` is
+  built from an `OpenedStitch`. A Stitch Rust cannot lay out is not handed out, and a stitch or
+  repair that could not be drawn is refused before anything is written. The preview is
+  `render_preview` (`BridgeBitmap`, premultiplied BGRA plus its ICC), and Export, Save to Photos
+  (`PHAssetCreationRequest` from the file) and Copy (the PNG's bytes) all use Rust's PNG; the PDF
+  is Rust's. `Compositor.swift` and its tests, `FrozenGeometryTests`, and `StitchAssembler`'s
+  drawing are deleted; `StitchAssembler` keeps only the frame reads the repair queue's join crops
+  need. `RenderParityTests` now pins each fixture's pixels by digest, taken from renders that
+  were byte-identical to `Compositor`'s.
 
 ## What Was Discovered
 
@@ -181,3 +192,9 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   trim, so the two agree there; on a trimmed Stitch the PDF now matches the PNG.
 - **wechat cannot be a render fixture any more.** It is disconnected under the Rust planner, so it
   has no Stitch to draw.
+- **A manifest missing a seam no longer lists.** `Compositor` drew one with a median fallback;
+  Rust refuses to lay it out, so the Library reports it unreadable. Three app tests had seeded
+  such Stitches without noticing, and now give them their seams.
+- **The iPad export sheet opens at a detent that hides "Export PDF".** Its row sits below the
+  visible edge until the sheet is dragged up, and a tap there dismisses the sheet. Not changed
+  here.

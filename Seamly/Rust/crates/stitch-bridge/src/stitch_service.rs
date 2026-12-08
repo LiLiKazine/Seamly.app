@@ -126,12 +126,43 @@ pub struct BridgeRepairableJoin {
     pub lower_pixel_height: i64,
 }
 
+/// Source rows `src_y..src_y + height` of the keyframe at `keyframe_index`, drawn at `dest_y`.
+#[data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BridgePiece {
+    pub keyframe_index: i64,
+    pub src_y: u32,
+    pub height: u32,
+    pub dest_y: u32,
+}
+
+/// Where every strip of a Stitch is drawn: the renderer's own layout, top to bottom.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeLayout {
+    pub width: u32,
+    pub height: u32,
+    pub pieces: Vec<BridgePiece>,
+}
+
 #[data]
 #[derive(Clone, Debug, PartialEq)]
 pub struct BridgeStitchSnapshot {
     pub stitch: BridgeSavedStitch,
     pub joins: Vec<BridgeRepairableJoin>,
+    pub layout: BridgeLayout,
     pub revision: String,
+}
+
+/// Premultiplied BGRA, top row first, in the colour space `icc_profile` describes.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BridgeBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_row: u32,
+    pub bytes: Vec<u8>,
+    pub icc_profile: Vec<u8>,
 }
 
 #[data]
@@ -431,6 +462,26 @@ impl StitchStoreRequest {
             .map_err(worker_unavailable)?
     }
 
+    /// Draws the Stitch no taller than 4096 rows, for display.
+    pub async fn render_preview(&self, id: String) -> Result<BridgeBitmap, BridgeStitchError> {
+        let id = parse_id::<StitchId>(&id)?;
+        let repository = self.repository.clone();
+        RENDER_WORKER
+            .run(move || {
+                let preview = repository.render_preview(id).map_err(store_error)?;
+                let bitmap = preview.bitmap;
+                Ok(BridgeBitmap {
+                    width: bitmap.width,
+                    height: bitmap.height,
+                    bytes_per_row: bitmap.width * 4,
+                    bytes: bitmap.pixels,
+                    icc_profile: preview.icc_profile,
+                })
+            })
+            .await
+            .map_err(worker_unavailable)?
+    }
+
     /// Writes the Stitch as a PNG at `to`, tagged with its colour profile.
     pub async fn export_png(&self, id: String, to: String) -> Result<(), BridgeStitchError> {
         let id = parse_id::<StitchId>(&id)?;
@@ -628,6 +679,21 @@ fn snapshot(snapshot: StitchSnapshot) -> BridgeStitchSnapshot {
     BridgeStitchSnapshot {
         stitch: saved_stitch(snapshot.stitch),
         joins: snapshot.joins.into_iter().map(join).collect(),
+        layout: BridgeLayout {
+            width: snapshot.layout.width,
+            height: snapshot.layout.height,
+            pieces: snapshot
+                .layout
+                .pieces
+                .into_iter()
+                .map(|piece| BridgePiece {
+                    keyframe_index: piece.keyframe.index,
+                    src_y: piece.src_y,
+                    height: piece.height,
+                    dest_y: piece.dest_y,
+                })
+                .collect(),
+        },
         revision: snapshot.revision.into_string(),
     }
 }

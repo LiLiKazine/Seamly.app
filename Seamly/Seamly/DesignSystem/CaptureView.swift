@@ -12,7 +12,7 @@ struct CaptureJump: Equatable {
 
 /// What the sheet is showing.
 enum CaptureSheetContent {
-    /// The whole capture, downscaled. `StitchAssembler.makeProxy` caps it at 4096 px tall.
+    /// The whole capture, downscaled. Rust's `render_preview` caps it at 4096 px tall.
     case proxy(CGImage)
     /// The two full-resolution frames either side of one join, live under the finger.
     ///
@@ -213,7 +213,7 @@ struct CaptureView: View {
     /// The upper frame's tail above a pinned boundary, the lower frame's head below it. Each
     /// half is a clipped window onto a full-resolution frame, offset so the right source row
     /// lands on the boundary — so what the user sees is exactly the placement `JoinAlignment`
-    /// describes and `Compositor` will draw.
+    /// describes and Rust's renderer will draw.
     ///
     /// There is deliberately **no panning**: one finger always means "line it up". At high zoom
     /// only the middle of the frame's width is visible, which is why both windows align `.top`
@@ -273,7 +273,7 @@ struct CaptureView: View {
         ZStack(alignment: .topLeading) {
             Color.clear
             Image(decorative: image, scale: 1)
-                // `Compositor` draws with `.none`, so this must too. Zoom is this surface's
+                // Rust copies rows unresampled, so this must not smooth either. Zoom is this surface's
                 // only precision mechanism, and smoothing is precisely what it must not do: at
                 // 6× a source row is six points tall, and interpolation would blend it with its
                 // neighbours into a gradient the exported image will not contain. The user

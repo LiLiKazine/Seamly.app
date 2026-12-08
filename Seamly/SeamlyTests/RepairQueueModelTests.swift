@@ -81,7 +81,7 @@ struct RepairQueueModelTests {
                 : KeyframeChrome(keyframeID: kf.id,
                                  automatic: ChromeMeasurement(insets: .zero, confidence: 0.9))
         }
-        try store.writeManifest(session)
+        try store.writeAppStitch(session)
 
         let service = CountingStitchService(container: container)
         let model = CaptureModel(appContainer: container, groupContainer: nil, stitchService: service)
@@ -636,6 +636,6 @@ private final class CountingStitchService: ForwardingStitchService, @unchecked S
             defer { state.stripJoinsFromNextApply = false }
             return state.stripJoinsFromNextApply
         }
-        return strip ? OpenedStitch(session: saved.session, joins: [], revision: saved.revision) : saved
+        return strip ? OpenedStitch(session: saved.session, joins: [], placement: saved.placement, revision: saved.revision) : saved
     }
 }

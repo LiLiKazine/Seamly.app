@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import StitchBridge
 import StitchKit
@@ -32,6 +33,9 @@ nonisolated protocol StitchServicing: Sendable {
     /// save was stopped before the manifest was replaced. A save that completed is returned even
     /// if the calling task was cancelled meanwhile; whether to present it is the caller's call.
     func applyRepair(id: UUID, revision: StitchRevision, batch: StitchRepairBatch) async throws -> OpenedStitch
+
+    /// The saved Stitch drawn no taller than 4096 px, in its own colour space, for display.
+    func renderPreview(id: UUID) async throws -> CGImage
 
     /// Writes the saved Stitch to `url` as a PNG tagged with its own colour profile. A failure
     /// leaves no file.
@@ -92,11 +96,13 @@ nonisolated struct LibraryListing: Sendable {
 }
 
 /// A saved Stitch as of one exact manifest: the session the renderer draws, the joins a
-/// repair can answer, and the revision a repair must be made against.
+/// repair can answer, where the renderer draws every strip, and the revision a repair must be
+/// made against.
 nonisolated struct OpenedStitch: Sendable, Equatable {
     let session: StitchSession
     /// Repairable joins, top to bottom: every join in the chain.
     let joins: [StitchJoin]
+    let placement: Placement
     let revision: StitchRevision
 }
 
@@ -291,6 +297,13 @@ nonisolated struct RustStitchService: StitchServicing {
     }
 
     @concurrent
+    func renderPreview(id: UUID) async throws -> CGImage {
+        try Task.checkCancellation()
+        let bitmap = try await perform { try await $0.renderPreview(id: id.uuidString) }
+        return try Self.image(bitmap)
+    }
+
+    @concurrent
     func exportPNG(id: UUID, to url: URL) async throws {
         try Task.checkCancellation()
         try await perform { try await $0.exportPng(id: id.uuidString, to: url.path) }
@@ -462,7 +475,38 @@ nonisolated struct RustStitchService: StitchServicing {
     private static func opened(_ snapshot: BridgeStitchSnapshot) throws -> OpenedStitch {
         OpenedStitch(session: try session(snapshot.stitch),
                      joins: try snapshot.joins.map(join),
+                     placement: try placement(snapshot.layout),
                      revision: StitchRevision(digest: snapshot.revision))
+    }
+
+    private static func placement(_ layout: BridgeLayout) throws -> Placement {
+        Placement(
+            width: Int(layout.width),
+            totalHeight: Int(layout.height),
+            spans: try layout.pieces.map { piece in
+                Placement.Span(keyframeIndex: try int(piece.keyframeIndex, "piece keyframe index"),
+                               srcY: Int(piece.srcY), height: Int(piece.height), destY: Int(piece.destY))
+            }
+        )
+    }
+
+    /// Rust's premultiplied BGRA as an image in the Stitch's own colour space.
+    private static func image(_ bitmap: BridgeBitmap) throws -> CGImage {
+        guard let space = CGColorSpace(iccData: Data(bitmap.iccProfile) as CFData) else {
+            throw StitchServiceError.renderFailed(detail: "the preview's colour profile is not one CoreGraphics reads")
+        }
+        guard let provider = CGDataProvider(data: Data(bitmap.bytes) as CFData),
+              let image = CGImage(
+                  width: Int(bitmap.width), height: Int(bitmap.height),
+                  bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(bitmap.bytesPerRow),
+                  space: space,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue
+                      | CGBitmapInfo.byteOrder32Little.rawValue),
+                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+              ) else {
+            throw StitchServiceError.renderFailed(detail: "the preview is not a valid \(bitmap.width)×\(bitmap.height) bitmap")
+        }
+        return image
     }
 
     private static func session(_ stitch: BridgeSavedStitch) throws -> StitchSession {
