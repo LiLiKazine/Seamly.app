@@ -268,10 +268,8 @@ struct ReviewScreen: View {
     private func summary(_ capture: Capture) -> some View {
         let findings = capture.findings
         let flagged = capture.flaggedCount
-        let gaps = capture.gapCount
         HStack(spacing: SeamlySpace.s3) {
             if flagged > 0 { StatusNote(kind: .flagged, count: flagged) }
-            if gaps > 0 { StatusNote(kind: .gap, count: gaps) }
             if findings.isEmpty { StatusNote(kind: .ready, label: "Every seam matched confidently") }
         }
     }
@@ -284,15 +282,10 @@ private struct FindingLine: View {
     let selected: Bool
     let action: () -> Void
 
-    private var color: Color {
-        switch finding.kind {
-        case .gap: SeamlyColor.markGap
-        case .bars, .seam: SeamlyColor.markFlag
-        }
-    }
+    private var color: Color { SeamlyColor.markFlag }
 
     /// Numbers carry their unit and don't reflow. `dy` is the offset under the finger;
-    /// a gap has none, because nothing overlaps across a break.
+    /// a bars finding has none.
     private var measurement: String {
         var parts: [String] = []
         if let dy = finding.dy {
@@ -300,8 +293,6 @@ private struct FindingLine: View {
             // figures, and an ungrouped "dy +1420 px" beside a grouped "884 × 15 402 px" is
             // exactly the inconsistency the thin-space rule exists to prevent.
             parts.append("dy \(dy > 0 ? "+" : "")" + SeamlyNumber.px(dy))
-        } else if finding.kind == .gap {
-            parts.append("never revealed")
         }
         if let confidence = finding.confidence {
             parts.append("conf \(String(format: "%.2f", confidence))")

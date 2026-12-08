@@ -1,7 +1,7 @@
 use stitch_core::{
     BarAnswer, BarRepair, CaptureOrientation, ChromeInsets, ChromeMeasurement, ChromeOverride,
     FrameId, JoinAnswer, JoinRepair, Keyframe, KeyframeChrome, ManifestFormat, RepairBatch,
-    RepairError, SavedStitch, Seam, SegmentBreak, SegmentBreakReason, StitchId, StitchStatus,
+    RepairError, SavedStitch, Seam, StitchId, StitchStatus,
 };
 
 const HEIGHT: i64 = 1000;
@@ -44,7 +44,7 @@ fn automatic(frame: u8, top: i64, bottom: i64) -> KeyframeChrome {
     }
 }
 
-/// Four frames, a gap after frame index 2, and chrome on the first pair so bounds depend on it.
+/// Four frames in one chain, and chrome on the first pair so bounds depend on it.
 fn stitch() -> SavedStitch {
     SavedStitch {
         id: "7D5E1A0C-2B44-4F3A-9C1E-0123456789AB"
@@ -67,10 +67,6 @@ fn stitch() -> SavedStitch {
             seam(1, 400, -2, 0.97, false),
             seam(2, 300, 0, 0.12, true),
         ],
-        segment_breaks: vec![SegmentBreak {
-            after_keyframe_index: 2,
-            reason: SegmentBreakReason::LostLock,
-        }],
         keyframe_chrome: vec![automatic(1, 100, 50), automatic(2, 80, 120)],
         top_trim: 7,
         bottom_trim: 11,
@@ -139,13 +135,16 @@ fn repairable_joins_describe_bounds_and_geometry_top_to_bottom() {
     saved.seams.reverse();
     let joins = saved.repairable_joins();
 
-    // The join across the gap after index 2 is not repairable.
     assert_eq!(
         joins
             .iter()
             .map(|j| (j.from_index, j.upper, j.lower))
             .collect::<Vec<_>>(),
-        [(0, frame_id(1), frame_id(2)), (1, frame_id(2), frame_id(3))]
+        [
+            (0, frame_id(1), frame_id(2)),
+            (1, frame_id(2), frame_id(3)),
+            (2, frame_id(3), frame_id(4))
+        ]
     );
 
     // Upper keeps rows to 1000 - 50; lower's content runs 80..880.
@@ -225,7 +224,7 @@ fn adjusts_to_both_bounds() {
 }
 
 #[test]
-fn rejects_gap_or_invalid_pair_without_applying_batch() {
+fn rejects_invalid_pair_without_applying_batch() {
     let saved = stitch();
     let valid_join = join(1, 2, JoinAnswer::Adjust(300));
     let valid_bar = bar(1, 10, 10);
@@ -233,10 +232,10 @@ fn rejects_gap_or_invalid_pair_without_applying_batch() {
 
     let cases = [
         (
-            join(3, 4, JoinAnswer::Confirm),
+            join(4, 0x99, JoinAnswer::Confirm),
             RepairError::NotRepairableJoin {
-                upper: frame_id(3),
-                lower: frame_id(4),
+                upper: frame_id(4),
+                lower: frame_id(0x99),
             },
         ),
         (
@@ -382,7 +381,6 @@ fn applies_joins_before_top_and_bottom_overrides() {
     assert_eq!(repaired.orientation, saved.orientation);
     assert_eq!(repaired.color_space_name, saved.color_space_name);
     assert_eq!(repaired.keyframes, saved.keyframes);
-    assert_eq!(repaired.segment_breaks, saved.segment_breaks);
     assert_eq!(repaired.top_trim, saved.top_trim);
     assert_eq!(repaired.bottom_trim, saved.bottom_trim);
     assert_eq!(repaired.order_assumed, saved.order_assumed);

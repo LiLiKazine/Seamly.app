@@ -13,7 +13,6 @@ struct CaptureFindingsTests {
         height: Int = 300,
         dy: Int = 180,
         flagged: Set<Int> = [],
-        breaksAfter: [Int] = [],
         chromeReviewed: Set<Int> = []
     ) -> StitchSession {
         let keyframes = (0..<count).map {
@@ -28,8 +27,7 @@ struct CaptureFindingsTests {
             seams: (0..<max(0, count - 1)).map {
                 Seam(fromIndex: $0, provisionalDy: dy, confidence: flagged.contains($0) ? 0.2 : 0.9,
                      isLowConfidence: flagged.contains($0))
-            },
-            segmentBreaks: breaksAfter.map { SegmentBreak(afterKeyframeIndex: $0, reason: .lostLock) }
+            }
         )
         // `chromeReviewed` names the frames whose bars are UNCERTAIN — they get a record with
         // no automatic measurement, which is what `chromeEdgesNeedingReview` keys off. Every
@@ -64,15 +62,6 @@ struct CaptureFindingsTests {
         #expect(f.confidence == 0.2)
     }
 
-    @Test func aSegmentBreakBecomesAGapFinding() throws {
-        let all = findings(session(count: 4, breaksAfter: [1]))
-        #expect(all.count == 1)
-        let f = try #require(all.first)
-        #expect(f.kind == .gap)
-        #expect(f.target == .gap(afterKeyframeIndex: 1))
-        #expect(f.dy == nil, "nothing overlaps across a break, so there is no offset to state")
-    }
-
     @Test func anUnmeasurableFrameBecomesABarsFinding() throws {
         let s = session(count: 3, chromeReviewed: [1])
         let all = findings(s)
@@ -88,61 +77,38 @@ struct CaptureFindingsTests {
         #expect(edges == [.top, .bottom])
     }
 
-    /// Nothing overlaps across a break, so `Compositor.plan` ignores that seam when laying the
-    /// strip out — dragging it would move nothing. Rust's repairable joins (`OpenedStitch.joins`)
-    /// exclude it for the same reason, and so must this.
-    @Test func aFlaggedSeamAcrossABreakIsNotASeamFinding() {
-        let all = findings(session(count: 4, flagged: [1], breaksAfter: [1]))
-        #expect(all.filter { $0.kind == .seam }.isEmpty)
-        #expect(all.filter { $0.kind == .gap }.count == 1)
-    }
-
     // MARK: - Order and numbering
 
     @Test func findingsAreRankedByKindThenPosition() {
-        let all = findings(session(count: 6, flagged: [0, 4], breaksAfter: [2], chromeReviewed: [3]))
-        #expect(all.map(\.kind) == [.gap, .bars, .seam, .seam])
-        #expect(all.map(\.n) == [1, 2, 3, 4])
-        // Missing content outranks uncertain bars outranks an uncertain join — the same
-        // ranking Imperfection.Kind already uses. Within a kind, top to bottom.
+        let all = findings(session(count: 6, flagged: [0, 4], chromeReviewed: [3]))
+        #expect(all.map(\.kind) == [.bars, .seam, .seam])
+        #expect(all.map(\.n) == [1, 2, 3])
+        // Uncertain bars outrank an uncertain join. Within a kind, top to bottom.
         let seams = all.filter { $0.kind == .seam }
         #expect(seams[0].atPct < seams[1].atPct)
     }
 
     @Test func numbersAreOneBasedAndContiguous() {
-        let all = findings(session(count: 8, flagged: [1, 3, 5], breaksAfter: [6]))
+        let all = findings(session(count: 8, flagged: [1, 3, 5], chromeReviewed: [6]))
         #expect(all.map(\.n) == Array(1...all.count))
     }
 
     @Test func everyFindingSitsInsideTheCapture() {
-        for f in findings(session(count: 6, flagged: [0, 4], breaksAfter: [2], chromeReviewed: [3])) {
+        for f in findings(session(count: 6, flagged: [0, 4], chromeReviewed: [3])) {
             #expect(f.atPct >= 0 && f.atPct <= 1, "\(f.title) at \(f.atPct)")
         }
     }
 
     @Test func idsAreStableAcrossRebuilds() {
-        let s = session(count: 6, flagged: [0, 4], breaksAfter: [2], chromeReviewed: [3])
+        let s = session(count: 6, flagged: [0, 4], chromeReviewed: [3])
         #expect(findings(s).map(\.id) == findings(s).map(\.id))
     }
 
     // MARK: - Language
 
-    /// The engine cannot know how much a break swallowed — that is what a break IS. Stating a
-    /// pixel count would be inventing a number.
-    @Test func aGapIsLabelledLostLockNotAPixelCount() throws {
-        let s = session(count: 4, breaksAfter: [1])
-        let marks = CaptureMarks.all(
-            in: s,
-            placement: Compositor(refinementDelta: 0).placement(s),
-            findings: findings(s)
-        )
-        let gap = try #require(marks.first { $0.kind == .gap })
-        #expect(gap.lostLabel == "lost lock")
-    }
-
     @Test func frameNumbersReadOneBased() throws {
-        let all = findings(session(count: 4, breaksAfter: [1]))
-        #expect(try #require(all.first).title == "Gap after frame 2")
+        let all = findings(session(count: 4, flagged: [1]))
+        #expect(try #require(all.first).title == "Seam after frame 2")
     }
 
     // MARK: - Marks
@@ -158,7 +124,7 @@ struct CaptureFindingsTests {
     }
 
     @Test func aMarksNumberIsItsFindingsNumber() throws {
-        let s = session(count: 6, flagged: [4], breaksAfter: [2])
+        let s = session(count: 6, flagged: [1, 4])
         let all = findings(s)
         let marks = CaptureMarks.all(in: s, placement: Compositor(refinementDelta: 0).placement(s), findings: all)
         for f in all {

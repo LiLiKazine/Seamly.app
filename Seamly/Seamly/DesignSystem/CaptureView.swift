@@ -97,10 +97,10 @@ struct CaptureView: View {
                         if showScale && !layout.isShort { scale(g) }
                     }
                     // `initial: true` because the queue hands a jump in at CONSTRUCTION: a bars
-                    // or gap finding builds a fresh `CaptureView` already carrying its target,
-                    // and an edge-triggered `onChange` never fires for that. The queue's first
+                    // finding builds a fresh `CaptureView` already carrying its target, and an
+                    // edge-triggered `onChange` never fires for that. The queue's first
                     // proxy-backed question therefore opened at scroll 0 — the top of a 15 000 px
-                    // capture — with its marker off screen. Gaps rank first, so that was the
+                    // capture — with its marker off screen. Bars rank first, so that was the
                     // opening question on any capture with one.
                     .onGeometryChange(for: CGSize.self) { $0.size } action: { stageSize = $0 }
                     .onChange(of: jump, initial: true) { _, target in
@@ -108,7 +108,7 @@ struct CaptureView: View {
                         let y = g.scrollY(toShow: target.atPct, at: target.fraction)
                         // The FIRST positioning is the screen opening where it belongs, not a
                         // journey to it: animating that scrolls visibly from the top of a
-                        // 15 000 px capture every time the queue reaches a bars or gap finding.
+                        // 15 000 px capture every time the queue reaches a bars finding.
                         // Later changes are genuine jumps and keep the animation.
                         guard hasPositioned else {
                             scrollPosition.scrollTo(y: y)
@@ -137,8 +137,8 @@ struct CaptureView: View {
                 if g.isVisible(y) {
                     MarginMarker(
                         n: finding.n,
-                        // A gap reads in its own tone; bars and seams are both "uncertain".
-                        kind: finding.kind == .gap ? .gap : .flagged,
+                        // Bars and seams are both "uncertain".
+                        kind: .flagged,
                         selected: selected == finding.n,
                         action: { onSelect?(finding.n) }
                     )
@@ -196,7 +196,7 @@ struct CaptureView: View {
                 ForEach(marks) { mark in
                     let y = g.y(atPct: mark.atPct)
                     if g.isVisible(y) {
-                        SeamMark(kind: mark.kind, lostLabel: mark.lostLabel)
+                        SeamMark(kind: mark.kind)
                             .offset(y: y)
                     }
                 }
@@ -382,17 +382,17 @@ struct CaptureView: View {
         content: .proxy(image),
         captureSize: CGSize(width: width, height: height),
         marks: [
-            CaptureMark(id: "a", kind: .flagged, atPct: 0.15, n: 1, lostLabel: nil),
-            CaptureMark(id: "b", kind: .gap, atPct: 0.5, n: 2, lostLabel: "lost lock"),
-            CaptureMark(id: "c", kind: .confident, atPct: 0.72, n: nil, lostLabel: nil),
+            CaptureMark(id: "a", kind: .flagged, atPct: 0.15, n: 1),
+            CaptureMark(id: "b", kind: .flagged, atPct: 0.5, n: 2),
+            CaptureMark(id: "c", kind: .confident, atPct: 0.72, n: nil),
         ],
         findings: [
             Finding(id: "a", n: 1, kind: .seam, atPct: 0.15, target: .join(0),
                     title: "Seam after frame 1", question: "Does this line up?",
                     detail: "", dy: 100, confidence: 0.3),
-            Finding(id: "b", n: 2, kind: .gap, atPct: 0.5, target: .gap(afterKeyframeIndex: 1),
-                    title: "Gap after frame 2", question: "Nothing was captured here",
-                    detail: "", dy: nil, confidence: nil),
+            Finding(id: "b", n: 2, kind: .seam, atPct: 0.5, target: .join(1),
+                    title: "Seam after frame 2", question: "Does this line up?",
+                    detail: "", dy: 120, confidence: 0.4),
         ],
         selected: 1,
         onSelect: { _ in }

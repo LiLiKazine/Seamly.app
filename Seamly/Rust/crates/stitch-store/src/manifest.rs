@@ -25,8 +25,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use stitch_core::{
     CaptureOrientation, ChromeInsets, ChromeMeasurement, ChromeOverride, FrameId, IdParseError,
-    Keyframe, KeyframeChrome, KeyframeChromeIssue, ManifestFormat, SavedStitch, Seam, SegmentBreak,
-    SegmentBreakReason, StitchId, StitchStatus,
+    Keyframe, KeyframeChrome, KeyframeChromeIssue, ManifestFormat, SavedStitch, Seam, StitchId,
+    StitchStatus,
 };
 
 /// Why bytes are not a manifest the current build can read, or a Stitch cannot be written.
@@ -173,8 +173,6 @@ struct ManifestDto {
     order_assumed: bool,
     orientation: OrientationDto,
     seams: Vec<SeamDto>,
-    #[serde(rename = "segmentBreaks")]
-    segment_breaks: Vec<SegmentBreakDto>,
     status: StatusDto,
     #[serde(rename = "topTrim")]
     top_trim: i64,
@@ -248,14 +246,6 @@ struct SeamDto {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SegmentBreakDto {
-    #[serde(rename = "afterKeyframeIndex")]
-    after_keyframe_index: i64,
-    reason: ReasonDto,
-}
-
-#[derive(Serialize, Deserialize)]
 enum ManifestFormatDto {
     #[serde(rename = "stitch-session.keyframe-chrome.v1")]
     KeyframeChromePreRelease,
@@ -273,13 +263,6 @@ enum StatusDto {
 enum OrientationDto {
     Portrait,
     Landscape,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-enum ReasonDto {
-    LostLock,
-    Rotation,
 }
 
 // --- Mapping ---------------------------------------------------------------------------------
@@ -326,17 +309,6 @@ impl ManifestDto {
                     provisional_dx: s.provisional_dx,
                     confidence: s.confidence,
                     is_low_confidence: s.is_low_confidence,
-                })
-                .collect(),
-            segment_breaks: self
-                .segment_breaks
-                .into_iter()
-                .map(|b| SegmentBreak {
-                    after_keyframe_index: b.after_keyframe_index,
-                    reason: match b.reason {
-                        ReasonDto::LostLock => SegmentBreakReason::LostLock,
-                        ReasonDto::Rotation => SegmentBreakReason::Rotation,
-                    },
                 })
                 .collect(),
             keyframe_chrome: self
@@ -424,17 +396,6 @@ impl ManifestDto {
                     is_low_confidence: s.is_low_confidence,
                     provisional_dx: s.provisional_dx,
                     provisional_dy: s.provisional_dy,
-                })
-                .collect(),
-            segment_breaks: stitch
-                .segment_breaks
-                .iter()
-                .map(|b| SegmentBreakDto {
-                    after_keyframe_index: b.after_keyframe_index,
-                    reason: match b.reason {
-                        SegmentBreakReason::LostLock => ReasonDto::LostLock,
-                        SegmentBreakReason::Rotation => ReasonDto::Rotation,
-                    },
                 })
                 .collect(),
             status: match stitch.status {

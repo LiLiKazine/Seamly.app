@@ -5,10 +5,9 @@ import SwiftUI
 ///
 /// The affirmative answer is the WIDE, primary one — most flagged seams are actually fine.
 ///
-/// `onNudge` is optional and the chevrons disappear without it. A gap has no lever: the content
-/// was never captured, so there is nothing to nudge, and offering a control that does nothing
-/// would be worse than offering none. `affirmative` is the word on the primary button, which
-/// changes with the kind for the same reason ("Looks right" is a claim a gap cannot make).
+/// `onNudge` is optional and the chevrons disappear without it: a bars answer has no offset to
+/// nudge, and offering a control that does nothing would be worse than offering none.
+/// `affirmative` is the word on the primary button, which changes with the kind.
 struct QueuePrompt<Manual: View>: View {
     let index: Int
     let total: Int
@@ -25,15 +24,12 @@ struct QueuePrompt<Manual: View>: View {
 
     private var kindWord: String {
         switch kind {
-        case .gap: "Gap"
         case .bars: "Bars uncertain"
         case .seam: "Uncertain seam"
         }
     }
 
-    private var kindColor: Color {
-        kind == .gap ? SeamlyColor.markGap : SeamlyColor.markFlag
-    }
+    private var kindColor: Color { SeamlyColor.markFlag }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SeamlySpace.s5) {

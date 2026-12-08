@@ -7,18 +7,16 @@ import StitchKit
 /// This is the per-item companion to `CaptureCondition`'s aggregate verdict, and it lives
 /// beside it deliberately: `CaptureCondition` is the only place pipeline facts become English,
 /// and that rule still holds. What changed is the vocabulary — the design puts the pipeline's
-/// own words on screen ("seam", "bars", "gap"), reversing the ban in
+/// own words on screen ("seam", "bars"), reversing the ban in
 /// `docs/superpowers/specs/2026-08-17-guided-repair-design.md`. So the strings here are
 /// different from `Imperfection`'s, but they are written in the same file's spirit and in the
 /// same one place.
 ///
 /// `nonisolated` because this app target defaults new declarations to `@MainActor`.
 nonisolated struct Finding: Identifiable, Equatable {
-    /// Declaration order **is** the ranking, most important first — the same order
-    /// `Imperfection.Kind` already uses. Missing content outranks uncertain bars, which
-    /// outranks a join that might be a pixel off.
+    /// Declaration order **is** the ranking, most important first. Uncertain bars outrank a
+    /// join that might be a pixel off.
     enum Kind: Int, Comparable, CaseIterable {
-        case gap
         case bars
         case seam
 
@@ -27,8 +25,6 @@ nonisolated struct Finding: Identifiable, Equatable {
 
     /// What answering this finding actually changes.
     enum Target: Equatable {
-        /// Nothing to change — the content was never captured.
-        case gap(afterKeyframeIndex: Int)
         /// `StitchSession.setChromeOverride(_:for:keyframeID:)`.
         case chrome(keyframeID: UUID, edges: Set<ChromeEdge>)
         /// `Seam.provisionalDy` for the join between this index and the next.
@@ -54,22 +50,20 @@ nonisolated struct Finding: Identifiable, Equatable {
 /// A join drawn on the sheet. Every join gets one, confident ones included and unnumbered —
 /// principle 1 says a good capture must look like one image, so only doubt draws attention.
 nonisolated struct CaptureMark: Identifiable, Equatable {
-    enum Kind { case confident, flagged, gap }
+    enum Kind { case confident, flagged }
 
     let id: String
     let kind: Kind
     let atPct: Double
     /// Present only when this mark has a finding, and then it is that finding's number.
     let n: Int?
-    /// A gap always says what was lost. `nil` for everything else.
-    let lostLabel: String?
 }
 
 nonisolated enum CaptureFindings {
 
     /// Everything this capture wants to ask about, ranked and numbered.
     ///
-    /// Numbering is by rank then position, which is why a capture's gaps are 1…k before its
+    /// Numbering is by rank then position, which is why a capture's bars are 1…k before its
     /// flagged joins — the queue walks the most important thing first, and the margin marker
     /// carries the same number so the two are never out of step.
     static func all(in session: StitchSession, placement: Placement) -> [Finding] {
@@ -90,22 +84,6 @@ nonisolated enum CaptureFindings {
 
         var drafts: [Draft] = []
 
-        // Gaps — content the scroll outran. Nothing overlaps across one, so there is no offset.
-        for span in session.segmentBreaks.sorted(by: { $0.afterKeyframeIndex < $1.afterKeyframeIndex }) {
-            guard let destY = placement.destY(forBreakAfter: span.afterKeyframeIndex) else { continue }
-            drafts.append(Draft(
-                id: "gap-\(span.afterKeyframeIndex)",
-                kind: .gap,
-                atPct: Double(destY) / height,
-                target: .gap(afterKeyframeIndex: span.afterKeyframeIndex),
-                title: "Gap after frame \(span.afterKeyframeIndex + 1)",
-                question: "Nothing was captured here",
-                detail: "You scrolled past this stretch too fast — recording that part again is the only way to get it.",
-                dy: nil,
-                confidence: nil
-            ))
-        }
-
         // Bars — an edge with neither a user value nor positive-confidence automatic evidence.
         // Resolution stays lossless, so the crop is zero and the app's bars may repeat.
         for keyframe in session.keyframes.sorted(by: { $0.index < $1.index }) {
@@ -124,9 +102,7 @@ nonisolated enum CaptureFindings {
             ))
         }
 
-        // Seams the engine wasn't sure about. `destY(forJoin:)` is `nil` across a segment
-        // break, which is the same exclusion Rust's repairable joins (`OpenedStitch.joins`) make
-        // and for the same reason: nothing overlaps there, so dragging it would move nothing.
+        // Seams the engine wasn't sure about.
         for seam in session.seams.filter(\.isLowConfidence).sorted(by: { $0.fromIndex < $1.fromIndex }) {
             guard let destY = placement.destY(forJoin: seam.fromIndex) else { continue }
             drafts.append(Draft(
@@ -173,21 +149,7 @@ nonisolated enum CaptureMarks {
                 id: "join-\(seam.fromIndex)",
                 kind: finding == nil ? .confident : .flagged,
                 atPct: Double(destY) / height,
-                n: finding?.n,
-                lostLabel: nil
-            ))
-        }
-
-        for span in session.segmentBreaks.sorted(by: { $0.afterKeyframeIndex < $1.afterKeyframeIndex }) {
-            guard let destY = placement.destY(forBreakAfter: span.afterKeyframeIndex) else { continue }
-            marks.append(CaptureMark(
-                id: "break-\(span.afterKeyframeIndex)",
-                kind: .gap,
-                atPct: Double(destY) / height,
-                n: byTarget[.gap(afterKeyframeIndex: span.afterKeyframeIndex)]?.n,
-                // The engine cannot know how much was never revealed — that is what a break
-                // is. Naming a pixel count here would be inventing a number.
-                lostLabel: "lost lock"
+                n: finding?.n
             ))
         }
 

@@ -17,8 +17,8 @@ struct RustStitchServiceTests {
         // Joins come from Rust. Their bounds follow the compositor's crop and offset rules over
         // the resolved chrome — kf0 (141, 102) automatic, kf1 (0, 120) user, kf2 (141 automatic,
         // 90 user) on 2556 px frames — and `JoinAlignmentTests` proves the rows against a real
-        // composite. Join 2 crosses the segment break, so it is not repairable.
-        #expect(opened.joins.map(\.fromIndex) == [0, 1])
+        // composite. A Stitch is one chain, so every join is repairable.
+        #expect(opened.joins.map(\.fromIndex) == [0, 1, 2])
         for join in opened.joins {
             let seam = try #require(expected.seams.first { $0.fromIndex == join.fromIndex })
             #expect(join.upper == expected.keyframes[join.fromIndex].id)
@@ -65,7 +65,6 @@ struct RustStitchServiceTests {
         #expect(bar.insets == ChromeInsets(top: 40, bottom: 50))
         #expect(bar.topSource == .userOverride)
         #expect(session.keyframes == opened.session.keyframes)
-        #expect(session.segmentBreaks == opened.session.segmentBreaks)
         #expect(session.createdAt == opened.session.createdAt)
         #expect(session.colorSpaceName == opened.session.colorSpaceName)
         #expect(session.topTrim == 12)
@@ -75,8 +74,9 @@ struct RustStitchServiceTests {
             #expect(session.resolvedChrome(forKeyframeID: id) == opened.session.resolvedChrome(forKeyframeID: id))
         }
         #expect(repaired.joins.first { $0.fromIndex == 0 }?.dy == adjusted)
+        // Join 1 was confirmed; join 2 was not answered, so it is still in doubt.
         let flagged = repaired.joins.filter(\.isLowConfidence)
-        #expect(flagged.isEmpty)
+        #expect(flagged.map(\.fromIndex) == [2])
 
         let reopened = try await fixture.service.openStitch(id: fixture.id)
         #expect(reopened == repaired)
@@ -179,7 +179,6 @@ private struct Fixture {
                 Seam(fromIndex: 1, provisionalDy: 1210, provisionalDx: 4, confidence: 0.92, isLowConfidence: true),
                 Seam(fromIndex: 2, provisionalDy: 905, confidence: 0.31, isLowConfidence: true),
             ],
-            segmentBreaks: [SegmentBreak(afterKeyframeIndex: 2, reason: .lostLock)],
             keyframeChrome: [
                 KeyframeChrome(keyframeID: keyframes[0].id,
                                automatic: ChromeMeasurement(insets: ChromeInsets(top: 141, bottom: 102),

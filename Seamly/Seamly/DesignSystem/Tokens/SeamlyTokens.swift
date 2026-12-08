@@ -91,7 +91,6 @@ nonisolated enum SeamlyColor {
     // Marks — one per kind of doubt. Never colour alone; always paired with text.
     static let markOK    = Color.seamly(light: 0x3E6B4F, dark: 0x6FAE86)
     static let markFlag  = Color.seamly(light: 0x8A6219, dark: 0xD9A544)
-    static let markGap   = Color.seamly(light: 0xA6482A, dark: 0xD9754E)
     static let markError = Color.seamly(light: 0xA3302B, dark: 0xD9615A)
 
     /// iOS system red for the live broadcast indicator. Never restyle.
@@ -101,7 +100,6 @@ nonisolated enum SeamlyColor {
     // through seamlyAlpha rather than a single opacity applied to the mark colour.
     static let washOK    = Color.seamlyAlpha(light: (0x3E6B4F, 0.10), dark: (0x6FAE86, 0.14))
     static let washFlag  = Color.seamlyAlpha(light: (0x8A6219, 0.13), dark: (0xD9A544, 0.16))
-    static let washGap   = Color.seamlyAlpha(light: (0xA6482A, 0.11), dark: (0xD9754E, 0.15))
     static let washError = Color.seamlyAlpha(light: (0xA3302B, 0.10), dark: (0xD9615A, 0.14))
 
     // Rules — a document is ruled, not shadowed. Alpha differs by theme.
@@ -114,7 +112,6 @@ nonisolated enum SeamlyColor {
     /// defines it once in `:root` with no dark override, deliberately.
     static let seamConfident = Color(rgb: 0x1F1D1A).opacity(0.10)
     static let seamFlag      = markFlag
-    static let seamGap       = markGap
 }
 
 // MARK: - Type

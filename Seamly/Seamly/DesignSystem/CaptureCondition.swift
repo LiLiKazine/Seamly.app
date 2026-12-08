@@ -11,7 +11,6 @@ import StitchKit
 /// (`SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`); without it this type — and everything
 /// below that touches it — would only be usable from the main actor, defeating the point.
 nonisolated struct CaptureFacts: Equatable {
-    var segmentBreaks: Int = 0
     var flaggedSeams: Int = 0
     var unresolvedChrome: Int = 0
     var isIncomplete: Bool = false
@@ -22,7 +21,6 @@ nonisolated extension CaptureFacts {
     /// Read the facts off a stored session. This is the only place that touches `StitchKit`.
     init(_ session: StitchSession) {
         self.init(
-            segmentBreaks: session.segmentBreaks.count,
             flaggedSeams: session.seams.filter(\.isLowConfidence).count,
             unresolvedChrome: session.keyframes.filter {
                 !session.chromeEdgesNeedingReview(for: $0).isEmpty
@@ -47,7 +45,6 @@ nonisolated struct Imperfection: Equatable, Identifiable {
     /// note is the quietest thing we can say.
     enum Kind: Int, Comparable, CaseIterable {
         case endedEarly
-        case gaps
         case unresolvedBars
         case flaggedJoins
         case orderAssumed
@@ -296,17 +293,6 @@ nonisolated private extension Imperfection {
                 kind: kind,
                 headline: "The recording ended early",
                 detail: "This is everything that was saved before it stopped.",
-                severity: .warning,
-                recommendsRecordingAgain: true,
-                canBeLinedUp: false
-            )
-
-        case .gaps:
-            guard facts.segmentBreaks > 0 else { return nil }
-            self.init(
-                kind: kind,
-                headline: "Joined from \(facts.segmentBreaks + 1) pieces",
-                detail: "You scrolled too fast in places, so this couldn't be made continuous.",
                 severity: .warning,
                 recommendsRecordingAgain: true,
                 canBeLinedUp: false

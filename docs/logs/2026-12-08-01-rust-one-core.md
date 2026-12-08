@@ -73,6 +73,17 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   `stitch-cli`, `stitch-harness`/`StitchHarness`, `MediaImporter`, and `StitchAssembler`'s
   `resolveGeometry`/`freezeGeometry`/`remapKeyframeChrome`, with every test that only exercised them.
 
+### Gaps removed (Task 7)
+
+- A saved Stitch is one chain. `SegmentBreak`/`SegmentBreakReason`/`segmentBreaks` are gone from
+  `StitchSession`, `manifest.rs` (which now refuses the key, pinned by
+  `manifest_with_segment_breaks_is_unreadable`), `stitch-core`'s model and repair rules, and the
+  bridge. Every join is repairable.
+- The app lost the `.gap` finding kind and target, `Imperfection.Kind.gaps`, `CaptureMark.lostLabel`,
+  the dashed `SeamMark`, `StatusNote(.gap)`, `Capture.gapCount`, the queue's gap branches, and the
+  `markGap`/`washGap`/`seamGap` tokens (already absent from `design-system/`).
+  `Placement.destY(forBreakAfter:)` went with them; `Compositor` itself retires in Task 12.
+
 ## What Was Discovered
 
 - **The one parity difference is a Rust win.** On `DSNN4777.MP4`, `BatchStitcher` joined keyframes
@@ -101,3 +112,6 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   and broadcast fails a set that only the search could chain at any size. Pinned by
   `chain_rescue_is_consistent_across_the_twenty_frame_limit` on the three repeated-strip
   shuffles that only the search rescues.
+- **Old manifests are now unreadable for repair.** Every manifest written before this change
+  carries `segmentBreaks` (usually empty), and `manifest.rs` rejects unknown keys. The spec treats
+  pre-release data as disposable, so there is no migration.

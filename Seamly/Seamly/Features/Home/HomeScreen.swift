@@ -191,14 +191,12 @@ struct HomeScreen: View {
         let ready = capture.phase == .ready
         let findings = ready ? capture.findings : []
         let flagged = ready ? capture.flaggedCount : 0
-        let gaps = ready ? capture.gapCount : 0
 
         @ViewBuilder var notes: some View {
             HStack(spacing: SeamlySpace.s3) {
                 if capture.session.status == .recording { StatusNote(kind: .incomplete) }
                 if capture.session.orderAssumed { StatusNote(kind: .orderAssumed) }
                 if flagged > 0 { StatusNote(kind: .flagged, count: flagged) }
-                if gaps > 0 { StatusNote(kind: .gap, count: gaps) }
                 if capture.phase == .ready, findings.isEmpty {
                     StatusNote(kind: .ready, label: "Every seam matched confidently")
                 }

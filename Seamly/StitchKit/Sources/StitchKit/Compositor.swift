@@ -350,18 +350,10 @@ public struct Compositor: Sendable {
         min(max(value, range.lowerBound), range.upperBound)
     }
 
+    /// A Stitch is one continuous chain, so it is always one segment.
     private func splitIntoSegments(_ session: StitchSession) -> [[Keyframe]] {
         let ordered = session.keyframes.sorted { $0.index < $1.index }
-        var segments: [[Keyframe]] = []
-        var current: [Keyframe] = []
-        for kf in ordered {
-            current.append(kf)
-            if session.hasSegmentBreak(after: kf.index) {
-                segments.append(current); current = []
-            }
-        }
-        if !current.isEmpty { segments.append(current) }
-        return segments
+        return ordered.isEmpty ? [] : [ordered]
     }
 
     // MARK: - Drawing
@@ -541,13 +533,5 @@ public struct Placement: Sendable, Equatable {
         guard let i = spans.firstIndex(where: { $0.keyframeIndex == joinIndex + 1 }) else { return nil }
         guard i > spans.startIndex, spans[i - 1].keyframeIndex != nil else { return nil }
         return spans[i].destY
-    }
-
-    /// Where the separator band after `keyframeIndex` sits, or `nil` if no break follows it.
-    public func destY(forBreakAfter keyframeIndex: Int) -> Int? {
-        guard let i = spans.lastIndex(where: { $0.keyframeIndex == keyframeIndex }) else { return nil }
-        let next = spans.index(after: i)
-        guard next < spans.endIndex, spans[next].keyframeIndex == nil else { return nil }
-        return spans[next].destY
     }
 }

@@ -1,15 +1,6 @@
 import Foundation
 
-/// Why a segment was broken — content the tracker could not stitch across.
-public enum SegmentBreakReason: String, Codable, Sendable {
-    /// A fling with no frame-to-frame overlap that relocalization could not recover.
-    case lostLock
-    /// The frame dimensions changed mid-capture (device rotation).
-    case rotation
-}
-
-/// The interface orientation of a segment. A rotation closes the current segment and
-/// opens a new one rather than stitching across orientations.
+/// The interface orientation a capture was made in.
 public enum CaptureOrientation: String, Codable, Sendable {
     case portrait
     case landscape
@@ -65,19 +56,6 @@ public struct Seam: Codable, Sendable, Equatable {
     }
 }
 
-/// A labeled break in the capture — everything before and after is preserved; the app
-/// can offer targeted "recapture this stretch."
-public struct SegmentBreak: Codable, Sendable, Equatable {
-    /// The break sits after this keyframe index.
-    public var afterKeyframeIndex: Int
-    public var reason: SegmentBreakReason
-
-    public init(afterKeyframeIndex: Int, reason: SegmentBreakReason) {
-        self.afterKeyframeIndex = afterKeyframeIndex
-        self.reason = reason
-    }
-}
-
 public enum SessionStatus: String, Codable, Sendable {
     /// Broadcast in progress, or ended without a clean `broadcastFinished()`.
     case recording
@@ -106,7 +84,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
     public var colorSpaceName: String?
     public var keyframes: [Keyframe]
     public var seams: [Seam]
-    public var segmentBreaks: [SegmentBreak]
     /// Per-keyframe chrome records keyed by `Keyframe.id`. Automatic measurement and user override
     /// are distinct persisted layers inside each record.
     public var keyframeChrome: [KeyframeChrome]
@@ -114,10 +91,9 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
     /// non-destructive manifest edit, so it re-composites instantly from the keyframes.
     public var topTrim: Int
     public var bottomTrim: Int
-    /// True when scroll order was *assumed* from input order because overlap recovery produced
-    /// segment breaks. Drives an "order assumed" badge for Photos picks and broadcast imports that
-    /// take that fallback. Never set for recovered order or authoritative `.inputOrder` sources
-    /// such as decoded video.
+    /// True when scroll order was *assumed* from input order because overlap could not recover it
+    /// (Photos picks only). Drives an "order assumed" badge. Never set for recovered order or for
+    /// authoritative input order such as decoded video.
     public var orderAssumed: Bool
 
     private enum CodingKeys: String, CodingKey {
@@ -130,7 +106,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
         case colorSpaceName
         case keyframes
         case seams
-        case segmentBreaks
         case keyframeChrome
         case topTrim
         case bottomTrim
@@ -146,7 +121,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
         colorSpaceName: String? = nil,
         keyframes: [Keyframe] = [],
         seams: [Seam] = [],
-        segmentBreaks: [SegmentBreak] = [],
         keyframeChrome: [KeyframeChrome] = [],
         topTrim: Int = 0,
         bottomTrim: Int = 0,
@@ -161,7 +135,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
         self.colorSpaceName = colorSpaceName
         self.keyframes = keyframes
         self.seams = seams
-        self.segmentBreaks = segmentBreaks
         self.keyframeChrome = keyframeChrome
         self.topTrim = topTrim
         self.bottomTrim = bottomTrim
@@ -182,7 +155,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
         colorSpaceName = try c.decodeIfPresent(String.self, forKey: .colorSpaceName)
         keyframes = try c.decode([Keyframe].self, forKey: .keyframes)
         seams = try c.decode([Seam].self, forKey: .seams)
-        segmentBreaks = try c.decode([SegmentBreak].self, forKey: .segmentBreaks)
         keyframeChrome = try c.decode([KeyframeChrome].self, forKey: .keyframeChrome)
         topTrim = try c.decode(Int.self, forKey: .topTrim)
         bottomTrim = try c.decode(Int.self, forKey: .bottomTrim)
@@ -202,7 +174,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(colorSpaceName, forKey: .colorSpaceName)
         try c.encode(keyframes, forKey: .keyframes)
         try c.encode(seams, forKey: .seams)
-        try c.encode(segmentBreaks, forKey: .segmentBreaks)
         try c.encode(keyframeChrome.sortedForDeterministicEncoding(), forKey: .keyframeChrome)
         try c.encode(topTrim, forKey: .topTrim)
         try c.encode(bottomTrim, forKey: .bottomTrim)
@@ -211,11 +182,6 @@ public struct StitchSession: Codable, Sendable, Equatable, Identifiable {
 
     /// A session with fewer than two keyframes has nothing to stitch.
     public var hasStitchableContent: Bool { keyframes.count >= 2 }
-
-    /// True when a segment break sits immediately after the given keyframe index.
-    public func hasSegmentBreak(after index: Int) -> Bool {
-        segmentBreaks.contains { $0.afterKeyframeIndex == index }
-    }
 
     public func resolvedChrome(forKeyframeID keyframeID: UUID) -> ResolvedChrome {
         guard let keyframe = keyframes.first(where: { $0.id == keyframeID }) else { return .unlocked }

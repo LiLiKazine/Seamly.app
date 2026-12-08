@@ -37,7 +37,7 @@ struct CaptureSheetView<Content: View>: View {
                             GeometryReader { geo in
                                 ForEach(ribbonMarks.filter { $0.kind != .confident }) { mark in
                                     Rectangle()
-                                        .fill(mark.kind == .gap ? SeamlyColor.markGap : SeamlyColor.markFlag)
+                                        .fill(SeamlyColor.markFlag)
                                         .frame(height: 2)
                                         .offset(y: geo.size.height * CGFloat(mark.atPct))
                                 }

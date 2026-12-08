@@ -176,7 +176,7 @@ fn swift_manifest_round_trips_through_open_and_repair() {
     assert_eq!(original.keyframes.len(), 5);
     assert_eq!(original.seams[1].provisional_dx, 4);
     assert!(original.seams[2].is_low_confidence);
-    assert_eq!(original.segment_breaks.len(), 1);
+    assert_eq!(original.seams.len(), 4, "one continuous chain");
     assert_eq!(original.keyframe_chrome.len(), 3);
     let override_only = original.chrome_record(frame(1)).unwrap();
     assert_eq!(override_only.automatic, None);
@@ -194,8 +194,8 @@ fn swift_manifest_round_trips_through_open_and_repair() {
             .iter()
             .map(|j| j.from_index)
             .collect::<Vec<_>>(),
-        [0, 1, 2],
-        "the join after the segment break is not repairable"
+        [0, 1, 2, 3],
+        "every join of one chain is repairable"
     );
 
     let batch = mixed_batch();
@@ -223,7 +223,6 @@ fn swift_manifest_round_trips_through_open_and_repair() {
     assert_eq!(after.orientation, original.orientation);
     assert_eq!(after.color_space_name, original.color_space_name);
     assert_eq!(after.keyframes, original.keyframes);
-    assert_eq!(after.segment_breaks, original.segment_breaks);
     assert_eq!(after.top_trim, original.top_trim);
     assert_eq!(after.bottom_trim, original.bottom_trim);
     assert_eq!(after.order_assumed, original.order_assumed);
@@ -453,13 +452,6 @@ fn unreadable_manifests_are_rejected_on_open() {
             golden.replace("\"fromIndex\":1,", "\"fromIndex\":1,\"note\":\"x\","),
         ),
         (
-            "unknown segment break key",
-            golden.replace(
-                "\"afterKeyframeIndex\":3,",
-                "\"afterKeyframeIndex\":3,\"at\":0,",
-            ),
-        ),
-        (
             "unknown chrome record key",
             golden.replace(
                 &format!("\"keyframeID\":\"{}\"", FRAMES[1]),
@@ -493,6 +485,29 @@ fn unreadable_manifests_are_rejected_on_open() {
         );
         assert_eq!(container.manifest(), bytes.as_bytes(), "{name}: unchanged");
     }
+}
+
+/// Gaps left the saved Stitch: a manifest still carrying `segmentBreaks` — as every manifest from
+/// an earlier build does, even when empty — is a key this codec does not know, so it must not open.
+/// Pre-release data is disposable (`docs/superpowers/specs/2026-12-08-rust-one-core-design.md`).
+#[test]
+fn manifest_with_segment_breaks_is_unreadable() {
+    let golden = String::from_utf8(SWIFT_MANIFEST.to_vec()).unwrap();
+    let without = match golden.find(",\"segmentBreaks\":[") {
+        Some(start) => {
+            let end = start + golden[start..].find(']').unwrap() + 1;
+            format!("{}{}", &golden[..start], &golden[end..])
+        }
+        None => golden.clone(),
+    };
+    let bytes = without.replacen('{', "{\"segmentBreaks\":[],", 1);
+    let container = Container::with_swift_manifest();
+    fs::write(container.folder().join("manifest.json"), &bytes).unwrap();
+    let result = container.repository().open_stitch(stitch_id());
+    assert!(
+        matches!(result, Err(StoreError::Unreadable { .. })),
+        "{result:?}"
+    );
 }
 
 // --- Concurrency, failure and cancellation ---------------------------------------------------
@@ -675,15 +690,16 @@ fn invalid_repair_and_garbage_revision_leave_manifest_unchanged() {
     let repository = container.repository();
     let revision = repository.open_stitch(stitch_id()).unwrap().revision;
 
-    let across_break = RepairBatch {
+    // Frames 1 and 3 are not adjacent, so there is no join between them to repair.
+    let not_adjacent = RepairBatch {
         joins: vec![JoinRepair {
-            upper: frame(3),
-            lower: frame(4),
+            upper: frame(1),
+            lower: frame(3),
             answer: JoinAnswer::Confirm,
         }],
         bars: vec![],
     };
-    let result = repository.apply_repair(stitch_id(), &revision, &across_break, || false);
+    let result = repository.apply_repair(stitch_id(), &revision, &not_adjacent, || false);
     assert!(
         matches!(
             result,

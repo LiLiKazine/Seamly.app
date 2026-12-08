@@ -52,13 +52,11 @@ struct CaptureStatusNotes: View {
     var body: some View {
         let ready = capture.phase == .ready
         let flagged = ready ? capture.flaggedCount : 0
-        let gaps = ready ? capture.gapCount : 0
         HStack(spacing: SeamlySpace.s2) {
             if case .failed = capture.phase { StatusNote(kind: .failed, size: size) }
             if capture.phase == .processing { StatusNote(kind: .processing, size: size) }
             if capture.session.status == .recording { StatusNote(kind: .incomplete, size: size) }
             if flagged > 0 { StatusNote(kind: .flagged, count: flagged, size: size) }
-            if gaps > 0 { StatusNote(kind: .gap, count: gaps, size: size) }
         }
     }
 }

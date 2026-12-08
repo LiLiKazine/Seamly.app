@@ -17,7 +17,6 @@ struct PositionScale: View {
     private func tone(_ kind: CaptureMark.Kind) -> Color {
         switch kind {
         case .flagged: SeamlyColor.markFlag
-        case .gap: SeamlyColor.markGap
         case .confident: SeamlyColor.ruleStrong
         }
     }

@@ -8,7 +8,7 @@ use std::fmt;
 use crate::saved_stitch::{ChromeEdge, FrameId, KeyframeChrome, SavedStitch};
 
 /// One join a person can line up: frame `from_index` over frame `from_index + 1`, with a seam
-/// and no segment break between them. All values are source pixels.
+/// between them. All values are source pixels.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepairableJoin {
     pub from_index: i64,
@@ -75,7 +75,7 @@ pub struct RepairBatch {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepairError {
-    /// The pair is not adjacent, has no seam, spans a segment break, or names a missing frame.
+    /// The pair is not adjacent, has no seam, or names a missing frame.
     NotRepairableJoin {
         upper: FrameId,
         lower: FrameId,
@@ -121,9 +121,6 @@ impl SavedStitch {
     }
 
     fn repairable_join(&self, from_index: i64) -> Option<RepairableJoin> {
-        if self.has_segment_break_after(from_index) {
-            return None;
-        }
         let upper = self.keyframe_at(from_index)?;
         let lower = self.keyframe_at(from_index.checked_add(1)?)?;
         let seam = self.seam_from(from_index)?;

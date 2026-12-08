@@ -14,7 +14,6 @@ struct MarginMarker: View {
 
     private var color: Color {
         switch kind {
-        case .gap: SeamlyColor.markGap
         case .confident: SeamlyColor.inkFaint
         case .flagged: SeamlyColor.markFlag
         }

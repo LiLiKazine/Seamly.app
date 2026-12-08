@@ -4,7 +4,7 @@ import SwiftUI
 /// left-border card, no bare dot.
 struct StatusNote: View {
     enum Kind {
-        case ready, processing, flagged, gap, bars, incomplete, orderAssumed, failed
+        case ready, processing, flagged, bars, incomplete, orderAssumed, failed
         /// A Source image set: frames saved, no Stitch yet — or none possible.
         case sourceReady, sourceFailed
     }
@@ -21,7 +21,6 @@ struct StatusNote: View {
         case .ready: "Ready"
         case .processing: "Stitching…"
         case .flagged: "flagged"
-        case .gap: "gap"
         case .bars: "bars uncertain"
         case .incomplete: "Incomplete"
         case .orderAssumed: "Order assumed"
@@ -36,7 +35,6 @@ struct StatusNote: View {
         case .ready: "checkmark"
         case .processing: "list.bullet"
         case .flagged: "flag"
-        case .gap: "scissors"
         case .bars: "rectangle.dashed"
         case .incomplete: "exclamationmark.circle"
         case .orderAssumed: "arrow.up.arrow.down"
@@ -49,7 +47,6 @@ struct StatusNote: View {
         switch kind {
         case .ready: SeamlyColor.markOK
         case .flagged, .bars: SeamlyColor.markFlag
-        case .gap: SeamlyColor.markGap
         case .incomplete, .failed, .sourceFailed: SeamlyColor.markError
         case .processing, .orderAssumed, .sourceReady: nil
         }
@@ -59,7 +56,6 @@ struct StatusNote: View {
         switch kind {
         case .ready: SeamlyColor.washOK
         case .flagged, .bars: SeamlyColor.washFlag
-        case .gap: SeamlyColor.washGap
         case .incomplete, .failed, .sourceFailed: SeamlyColor.washError
         case .processing, .orderAssumed, .sourceReady: .clear
         }

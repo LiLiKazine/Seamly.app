@@ -111,12 +111,6 @@ pub enum CaptureOrientation {
     Landscape,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SegmentBreakReason {
-    LostLock,
-    Rotation,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keyframe {
     pub id: FrameId,
@@ -136,12 +130,6 @@ pub struct Seam {
     pub provisional_dx: i64,
     pub confidence: f64,
     pub is_low_confidence: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SegmentBreak {
-    pub after_keyframe_index: i64,
-    pub reason: SegmentBreakReason,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -245,7 +233,6 @@ pub struct SavedStitch {
     pub color_space_name: Option<String>,
     pub keyframes: Vec<Keyframe>,
     pub seams: Vec<Seam>,
-    pub segment_breaks: Vec<SegmentBreak>,
     pub keyframe_chrome: Vec<KeyframeChrome>,
     pub top_trim: i64,
     pub bottom_trim: i64,
@@ -263,12 +250,6 @@ impl SavedStitch {
 
     pub fn seam_from(&self, index: i64) -> Option<&Seam> {
         self.seams.iter().find(|s| s.from_index == index)
-    }
-
-    pub fn has_segment_break_after(&self, index: i64) -> bool {
-        self.segment_breaks
-            .iter()
-            .any(|b| b.after_keyframe_index == index)
     }
 
     /// The single chrome record for a frame. Duplicates resolve to none, as in Swift.

@@ -20,5 +20,5 @@ pub use repair::{
 pub use saved_stitch::{
     CaptureOrientation, ChromeEdge, ChromeInsets, ChromeMeasurement, ChromeOverride, FrameId,
     IdParseError, Keyframe, KeyframeChrome, KeyframeChromeIssue, ManifestFormat, SavedStitch, Seam,
-    SegmentBreak, SegmentBreakReason, StitchId, StitchStatus,
+    StitchId, StitchStatus,
 };

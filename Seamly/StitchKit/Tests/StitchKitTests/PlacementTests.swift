@@ -32,15 +32,14 @@ struct PlacementTests {
     }
 
     /// `count` frames of `height` rows, cropped from one tall source at `dy` intervals, with
-    /// optional chrome and optional segment breaks. Returns the session and an image lookup.
+    /// optional chrome. Returns the session and an image lookup.
     private func session(
         count: Int,
         width: Int = 120,
         height: Int = 300,
         dy: Int = 180,
         topChrome: Int = 0,
-        bottomChrome: Int = 0,
-        breaksAfter: [Int] = []
+        bottomChrome: Int = 0
     ) -> (StitchSession, (Keyframe) throws -> CGImage) {
         let source = noise(width: width, height: height + dy * count)
         var images: [Int: CGImage] = [:]
@@ -56,8 +55,7 @@ struct PlacementTests {
             deviceScale: 1,
             orientation: .portrait,
             keyframes: keyframes,
-            seams: (0..<max(0, count - 1)).map { Seam(fromIndex: $0, provisionalDy: dy, confidence: 0.9) },
-            segmentBreaks: breaksAfter.map { SegmentBreak(afterKeyframeIndex: $0, reason: .lostLock) }
+            seams: (0..<max(0, count - 1)).map { Seam(fromIndex: $0, provisionalDy: dy, confidence: 0.9) }
         )
         s.keyframeChrome = keyframes.map {
             KeyframeChrome(
@@ -75,13 +73,10 @@ struct PlacementTests {
 
     @Test func totalHeightMatchesTheCompositedImage() throws {
         let compositor = Compositor(refinementDelta: 0)
-        for (count, breaks) in [(2, [Int]()), (4, []), (4, [1]), (5, [1, 3])] {
-            let (s, images) = session(count: count, breaksAfter: breaks)
+        for count in [2, 4, 5] {
+            let (s, images) = session(count: count)
             let composite = try compositor.composite(s, images: images)
-            #expect(
-                compositor.placement(s).totalHeight == composite.height,
-                "count=\(count) breaks=\(breaks)"
-            )
+            #expect(compositor.placement(s).totalHeight == composite.height, "count=\(count)")
         }
     }
 
@@ -96,7 +91,7 @@ struct PlacementTests {
 
     @Test func spansAreContiguousAndCoverTheWholeHeight() throws {
         let compositor = Compositor(refinementDelta: 0)
-        let (s, _) = session(count: 5, breaksAfter: [2])
+        let (s, _) = session(count: 5)
         let placement = compositor.placement(s)
         var cursor = 0
         for span in placement.spans {
@@ -105,18 +100,6 @@ struct PlacementTests {
             cursor += span.height
         }
         #expect(cursor == placement.totalHeight)
-    }
-
-    @Test func aSegmentBreakInsertsASeparatorSpan() throws {
-        let compositor = Compositor(refinementDelta: 0, separatorHeight: 8)
-        let (s, _) = session(count: 4, breaksAfter: [1])
-        let placement = compositor.placement(s)
-        let separators = placement.spans.filter { $0.keyframeIndex == nil }
-        #expect(separators.count == 1)
-        #expect(separators[0].height == 8)
-        #expect(placement.segmentCount == 2)
-        #expect(placement.destY(forBreakAfter: 1) == separators[0].destY)
-        #expect(placement.destY(forBreakAfter: 0) == nil)
     }
 
     @Test func aJoinSitsWhereItsLowerFrameStarts() throws {
@@ -128,15 +111,6 @@ struct PlacementTests {
         #expect(placement.firstSpan(forKeyframeIndex: 1)?.destY == 300)
         // dy 180 into a 300-row frame: frame 1 contributes rows [120, 300) = 180 rows.
         #expect(placement.destY(forJoin: 1) == 480)
-    }
-
-    @Test func thereIsNoJoinAcrossASegmentBreak() throws {
-        let compositor = Compositor(refinementDelta: 0)
-        let (s, _) = session(count: 4, breaksAfter: [1])
-        let placement = compositor.placement(s)
-        #expect(placement.destY(forJoin: 1) == nil, "keyframe 2 opens a new segment, so there is no join here")
-        #expect(placement.destY(forJoin: 0) != nil)
-        #expect(placement.destY(forJoin: 2) != nil)
     }
 
     @Test func anEmptySessionPlacesNothing() {

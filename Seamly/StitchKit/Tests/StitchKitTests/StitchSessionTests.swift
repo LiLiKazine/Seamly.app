@@ -20,7 +20,6 @@ import Foundation
                 Keyframe(id: secondKeyframeID, filename: "kf-0001.heic", pixelWidth: 1290, pixelHeight: 2796, index: 1),
             ],
             seams: [Seam(fromIndex: 0, provisionalDy: 1800, confidence: 0.92)],
-            segmentBreaks: [],
             keyframeChrome: [
                 KeyframeChrome(
                     keyframeID: firstKeyframeID,
@@ -77,19 +76,11 @@ import Foundation
         #expect(!session.hasStitchableContent)
     }
 
-    @Test func reportsSegmentBreakAfterIndex() {
-        var session = sampleSession()
-        #expect(!session.hasSegmentBreak(after: 0))
-        session.segmentBreaks.append(SegmentBreak(afterKeyframeIndex: 0, reason: .lostLock))
-        #expect(session.hasSegmentBreak(after: 0))
-        #expect(!session.hasSegmentBreak(after: 1))
-    }
-
     @Test func rejectsManifestMissingRequiredFormatMarker() throws {
         let json = """
         {"id":"11111111-1111-1111-1111-111111111111","createdAt":1000000,
          "status":"complete","deviceScale":3,"orientation":"portrait",
-         "keyframes":[],"seams":[],"segmentBreaks":[],
+         "keyframes":[],"seams":[],
          "keyframeChrome":[],"topTrim":0,"bottomTrim":0,"orderAssumed":false}
         """
         let error = try #require(sessionDecodeFailure(json))
@@ -104,7 +95,7 @@ import Foundation
         let json = """
         {"manifestFormat":"stitch-session-v1","id":"11111111-1111-1111-1111-111111111111","createdAt":1000000,
          "status":"complete","deviceScale":3,"orientation":"portrait",
-         "keyframes":[],"seams":[],"segmentBreaks":[],
+         "keyframes":[],"seams":[],
          "keyframeChrome":[],"topTrim":0,"bottomTrim":0,"orderAssumed":false}
         """
         #expect(sessionDecodeFailure(json) != nil)
@@ -114,7 +105,7 @@ import Foundation
         let json = """
         {"manifestFormat":"stitch-session.keyframe-chrome.v1","id":"11111111-1111-1111-1111-111111111111","createdAt":1000000,
          "status":"complete","deviceScale":3,"orientation":"portrait",
-         "keyframes":[],"seams":[],"segmentBreaks":[],
+         "keyframes":[],"seams":[],
          "topTrim":0,"bottomTrim":0,"orderAssumed":false}
         """
         let error = try #require(sessionDecodeFailure(json))
@@ -340,7 +331,7 @@ import Foundation
         {"manifestFormat":"stitch-session.keyframe-chrome.v1","id":"11111111-1111-1111-1111-111111111111","createdAt":1000000,
          "status":"complete","deviceScale":3,"orientation":"portrait",
          "keyframes":[{"id":"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA","filename":"kf-0000.heic","pixelWidth":1290,"pixelHeight":2796,"index":0}],
-         "seams":[],"segmentBreaks":[],
+         "seams":[],
          "keyframeChrome":[{"keyframeID":"AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA",
            "automatic":{"insets":{"top":10,"bottom":10},"topConfidence":1.01,"bottomConfidence":0.5}}],
          "topTrim":0,"bottomTrim":0,"orderAssumed":false}

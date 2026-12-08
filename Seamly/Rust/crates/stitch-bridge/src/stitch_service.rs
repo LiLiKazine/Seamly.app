@@ -12,7 +12,7 @@ use std::sync::{
 };
 use stitch_core::{
     BarAnswer, BarRepair, CaptureOrientation, FrameId, JoinAnswer, JoinRepair, RepairBatch,
-    RepairableJoin, SavedStitch, SegmentBreakReason, StitchId, StitchStatus,
+    RepairableJoin, SavedStitch, StitchId, StitchStatus,
 };
 use stitch_store::{StitchRepository, StitchRevision, StitchSnapshot, StoreError};
 
@@ -35,13 +35,6 @@ pub enum BridgeCaptureOrientation {
 }
 
 #[data]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BridgeSegmentBreakReason {
-    LostLock,
-    Rotation,
-}
-
-#[data]
 #[derive(Clone, Debug, PartialEq)]
 pub struct BridgeKeyframe {
     pub id: String,
@@ -59,13 +52,6 @@ pub struct BridgeSeam {
     pub provisional_dx: i64,
     pub confidence: f64,
     pub is_low_confidence: bool,
-}
-
-#[data]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BridgeSegmentBreak {
-    pub after_keyframe_index: i64,
-    pub reason: BridgeSegmentBreakReason,
 }
 
 #[data]
@@ -105,7 +91,6 @@ pub struct BridgeSavedStitch {
     pub color_space_name: Option<String>,
     pub keyframes: Vec<BridgeKeyframe>,
     pub seams: Vec<BridgeSeam>,
-    pub segment_breaks: Vec<BridgeSegmentBreak>,
     /// Sorted by keyframe id, the order the manifest stores them in.
     pub keyframe_chrome: Vec<BridgeKeyframeChrome>,
     pub top_trim: i64,
@@ -433,17 +418,6 @@ fn saved_stitch(stitch: SavedStitch) -> BridgeSavedStitch {
                 is_low_confidence: seam.is_low_confidence,
             })
             .collect(),
-        segment_breaks: stitch
-            .segment_breaks
-            .into_iter()
-            .map(|segment_break| BridgeSegmentBreak {
-                after_keyframe_index: segment_break.after_keyframe_index,
-                reason: match segment_break.reason {
-                    SegmentBreakReason::LostLock => BridgeSegmentBreakReason::LostLock,
-                    SegmentBreakReason::Rotation => BridgeSegmentBreakReason::Rotation,
-                },
-            })
-            .collect(),
         keyframe_chrome: chrome
             .into_iter()
             .map(|record| BridgeKeyframeChrome {
@@ -570,10 +544,6 @@ mod tests {
         assert_eq!(stitch.keyframes.len(), 5);
         assert_eq!(stitch.keyframes[1].id, UPPER);
         assert_eq!(stitch.seams[1].provisional_dx, 4);
-        assert_eq!(
-            stitch.segment_breaks[0].reason,
-            BridgeSegmentBreakReason::LostLock
-        );
         let ids: Vec<_> = stitch
             .keyframe_chrome
             .iter()
@@ -591,7 +561,7 @@ mod tests {
             (12, 30, true)
         );
         let froms: Vec<_> = snapshot.joins.iter().map(|j| j.from_index).collect();
-        assert_eq!(froms, [0, 1, 2]);
+        assert_eq!(froms, [0, 1, 2, 3]);
         assert_eq!(
             (
                 snapshot.joins[1].upper.as_str(),

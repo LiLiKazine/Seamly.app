@@ -30,7 +30,7 @@ struct RepairQueueView: View {
     /// than the pixels actually moved, which silently defeats "zoom is the precision mechanism".
     private static let openingZoom: CGFloat = 6
 
-    /// A bars or gap finding is judged against the whole-capture proxy, jumped into position —
+    /// A bars finding is judged against the whole-capture proxy, jumped into position —
     /// there is nothing to drag, so it opens at the same base scale `ReviewScreen` uses for the
     /// same proxy, rather than the seam stage's 6x close-up.
     private static let reviewZoom: CGFloat = 1
@@ -124,8 +124,8 @@ struct RepairQueueView: View {
     // MARK: - The problem, zoomed
 
     /// A seam is judged against the live frame pair, because the proxy would not move under
-    /// the finger. Bars and gaps are judged against the capture itself, jumped to the frame or
-    /// the break in question — there is nothing to drag, and what the user needs to see is the
+    /// the finger. Bars are judged against the capture itself, jumped to the frame in
+    /// question — there is nothing to drag, and what the user needs to see is the
     /// picture as it stands.
     @ViewBuilder
     private func stage(_ finding: Finding) -> some View {
@@ -202,12 +202,12 @@ struct RepairQueueView: View {
             kind: finding.kind,
             question: finding.question,
             detail: finding.detail,
-            // Only a seam has an offset to state. A gap has nothing overlapping; a bars answer
-            // is a crop, and the steppers show it.
+            // Only a seam has an offset to state. A bars answer is a crop, and the steppers
+            // show it.
             value: finding.kind == .seam ? queue.alignment?.dy : nil,
             affirmative: affirmative(finding),
-            // A gap has no lever — the content was never captured, so a nudge would move
-            // nothing. Offering a control that does nothing is worse than offering none.
+            // A bars answer has no offset to nudge. Offering a control that does nothing is
+            // worse than offering none.
             onNudge: finding.kind == .seam ? { queue.nudge($0) } : nil,
             onAccept: { accept(finding) },
             onSkipAll: { Task { if await queue.close() { onClose() } } }
@@ -227,7 +227,6 @@ struct RepairQueueView: View {
         // Once the user has said what the bars ARE, "No bars here" is the wrong sentence on the
         // button that accepts it — and the wrong instruction to the model behind it.
         case .bars: queue.hasEditedChrome(for: finding) ? "Looks right" : "No bars here"
-        case .gap: "Got it"
         }
     }
 
@@ -240,10 +239,7 @@ struct RepairQueueView: View {
 
     @ViewBuilder
     private func manualPath(_ finding: Finding) -> some View {
-        // A gap cannot be adjusted at all — there is no number behind it.
-        if finding.kind == .gap {
-            EmptyView()
-        } else if !showManual {
+        if !showManual {
             Button("Adjust manually") { showManual = true }
                 .font(SeamlyFont.footnote)
                 .foregroundStyle(SeamlyColor.accent)
@@ -286,8 +282,6 @@ struct RepairQueueView: View {
                             hint: edges.contains(.top) ? nil : "Repeated chrome cropped from this frame"
                         ) { queue.setChrome($0, edge: .bottom, for: finding) }
                     }
-                case .gap:
-                    EmptyView()
                 }
             }
             .padding(.horizontal, SeamlySpace.s4)

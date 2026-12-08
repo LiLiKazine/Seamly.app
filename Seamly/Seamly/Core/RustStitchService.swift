@@ -17,7 +17,7 @@ nonisolated protocol StitchServicing: Sendable {
 /// repair can answer, and the revision a repair must be made against.
 nonisolated struct OpenedStitch: Sendable, Equatable {
     let session: StitchSession
-    /// Repairable joins, top to bottom. A join across a segment break is never listed.
+    /// Repairable joins, top to bottom: every join in the chain.
     let joins: [StitchJoin]
     let revision: StitchRevision
 }
@@ -242,10 +242,6 @@ nonisolated struct RustStitchService: StitchServicing {
                      provisionalDx: try int(seam.provisionalDx, "provisionalDx"),
                      confidence: seam.confidence, isLowConfidence: seam.isLowConfidence)
             },
-            segmentBreaks: try stitch.segmentBreaks.map { segmentBreak in
-                SegmentBreak(afterKeyframeIndex: try int(segmentBreak.afterKeyframeIndex, "afterKeyframeIndex"),
-                             reason: reason(segmentBreak.reason))
-            },
             keyframeChrome: try stitch.keyframeChrome.map { record in
                 KeyframeChrome(
                     keyframeID: try uuid(record.keyframeId, "chrome keyframe id"),
@@ -284,13 +280,6 @@ nonisolated struct RustStitchService: StitchServicing {
         switch orientation {
         case .portrait: .portrait
         case .landscape: .landscape
-        }
-    }
-
-    private static func reason(_ reason: BridgeSegmentBreakReason) -> SegmentBreakReason {
-        switch reason {
-        case .lostLock: .lostLock
-        case .rotation: .rotation
         }
     }
 

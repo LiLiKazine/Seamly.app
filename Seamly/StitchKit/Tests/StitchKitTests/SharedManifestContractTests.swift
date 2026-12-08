@@ -22,7 +22,7 @@ import Foundation
         .appendingPathComponent("Rust/crates/stitch-store/tests/fixtures/swift-manifest.json")
 
     /// Every shape Rust must preserve: five frames, a confident seam, a seam flagged for its
-    /// nonzero dx, a seam flagged for low confidence, a segment break, and chrome records that are
+    /// nonzero dx, a seam flagged for low confidence, one continuous chain, and chrome records that are
     /// automatic only, override only (with an explicit zero), and both. Frame ids are chosen so
     /// the sorted chrome records do not follow frame order.
     static func fixedSession() -> StitchSession {
@@ -54,8 +54,8 @@ import Foundation
                 Seam(fromIndex: 0, provisionalDy: 1400, provisionalDx: 0, confidence: 0.97),
                 Seam(fromIndex: 1, provisionalDy: 1210, provisionalDx: 4, confidence: 0.92, isLowConfidence: true),
                 Seam(fromIndex: 2, provisionalDy: 905, provisionalDx: 0, confidence: 0.31, isLowConfidence: true),
+                Seam(fromIndex: 3, provisionalDy: 1488, provisionalDx: 0, confidence: 0.88),
             ],
-            segmentBreaks: [SegmentBreak(afterKeyframeIndex: 3, reason: .lostLock)],
             keyframeChrome: [
                 KeyframeChrome(
                     keyframeID: frameIDs[0],

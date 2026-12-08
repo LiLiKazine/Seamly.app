@@ -95,7 +95,6 @@ struct SourceImportWorkflowTests {
         #expect(saved.seams.map(\.provisionalDy) == [16, 21])
         #expect(saved.seams.map(\.isLowConfidence) == [false, true])
         #expect(saved.resolvedChrome(forKeyframeID: picked.keyframes[0].id).insets.top == 6)
-        #expect(saved.segmentBreaks.isEmpty)
         #expect(!saved.orderAssumed)
         for keyframe in saved.keyframes {
             let file = fixture.sessions.keyframeURL(keyframe, in: fixture.sessions.folder(for: firstID))

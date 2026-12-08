@@ -116,7 +116,7 @@ final class RepairQueueModel {
             loadError = CaptureCondition.nothingToLineUpMessage
             return
         }
-        // Only a seam has frames to load. Bars and gaps answer against the proxy.
+        // Only a seam has frames to load. Bars answer against the proxy.
         guard case .join(let joinIndex) = finding.target else { return }
 
         guard let join = opened?.joins.first(where: { $0.fromIndex == joinIndex }) else {

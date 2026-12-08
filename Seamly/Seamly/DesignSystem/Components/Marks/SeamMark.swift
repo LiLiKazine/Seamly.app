@@ -9,14 +9,11 @@ import SwiftUI
 /// guaranteed whatever was captured. That division is the whole reason a light ground works.
 struct SeamMark: View {
     let kind: CaptureMark.Kind
-    /// Required for a gap — always label what was lost.
-    var lostLabel: String?
 
     private var color: Color {
         switch kind {
         case .confident: SeamlyColor.seamConfident
         case .flagged: SeamlyColor.seamFlag
-        case .gap: SeamlyColor.seamGap
         }
     }
 
@@ -25,29 +22,9 @@ struct SeamMark: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            if kind == .gap {
-                // Dashed, because nothing joins here — the two sides are not continuous.
-                Rectangle()
-                    .strokeBorder(style: StrokeStyle(lineWidth: width, dash: [5, 4]))
-                    .foregroundStyle(color)
-                    .frame(height: width)
-            } else {
-                Rectangle().fill(color).frame(height: width)
-            }
-            if let lostLabel {
-                Text(lostLabel)
-                    .font(SeamlyFont.mono)
-                    .foregroundStyle(SeamlyColor.markGap)
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(SeamlyColor.sheet)
-                    .padding(.trailing, SeamlySpace.s3)
-                    .offset(y: 3)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .topTrailing)
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        Rectangle().fill(color).frame(height: width)
+            .frame(maxWidth: .infinity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

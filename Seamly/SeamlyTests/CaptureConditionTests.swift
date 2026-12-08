@@ -11,17 +11,6 @@ struct CaptureConditionTests {
         #expect(CaptureCondition(ready: CaptureFacts()) == .clean)
     }
 
-    @Test func gapsAreReportedWithAPieceCount() throws {
-        let condition = CaptureCondition(ready: CaptureFacts(segmentBreaks: 2))
-        guard case .imperfect(let primary, let all) = condition else {
-            Issue.record("expected imperfect, got \(condition)"); return
-        }
-        #expect(primary.kind == .gaps)
-        #expect(all.count == 1)
-        // 2 breaks == 3 pieces.
-        #expect(primary.headline == "Joined from 3 pieces")
-    }
-
     @Test func aSingleFlaggedSeamReadsAsSingular() throws {
         let condition = CaptureCondition(ready: CaptureFacts(flaggedSeams: 1))
         guard case .imperfect(let primary, _) = condition else {
@@ -43,7 +32,6 @@ struct CaptureConditionTests {
     /// one that matters most. Missing content outranks a cosmetic misalignment.
     @Test func theMostSevereImperfectionIsPrimary() throws {
         let facts = CaptureFacts(
-            segmentBreaks: 1,
             flaggedSeams: 5,
             unresolvedChrome: 2,
             isIncomplete: true,
@@ -53,8 +41,8 @@ struct CaptureConditionTests {
             Issue.record("expected imperfect"); return
         }
         #expect(primary.kind == .endedEarly)
-        #expect(all.count == 5)
-        #expect(all.map(\.kind) == [.endedEarly, .gaps, .unresolvedBars, .flaggedJoins, .orderAssumed])
+        #expect(all.count == 4)
+        #expect(all.map(\.kind) == [.endedEarly, .unresolvedBars, .flaggedJoins, .orderAssumed])
     }
 
     /// Re-recording is the only fix for missing content, but it will not help a join that is
@@ -62,7 +50,6 @@ struct CaptureConditionTests {
     /// this to decide whether to push "Record again".
     @Test func onlyMissingContentRecommendsRecordingAgain() {
         #expect(CaptureCondition(ready: CaptureFacts(isIncomplete: true)).recommendsRecordingAgain)
-        #expect(CaptureCondition(ready: CaptureFacts(segmentBreaks: 1)).recommendsRecordingAgain)
         #expect(!CaptureCondition(ready: CaptureFacts(flaggedSeams: 1)).recommendsRecordingAgain)
         #expect(!CaptureCondition(ready: CaptureFacts(unresolvedChrome: 1)).recommendsRecordingAgain)
         #expect(!CaptureCondition(ready: CaptureFacts()).recommendsRecordingAgain)
@@ -71,7 +58,7 @@ struct CaptureConditionTests {
     /// The hard rule from the spec: pipeline vocabulary never reaches a user.
     @Test func noUserFacingStringLeaksPipelineVocabulary() {
         let facts = CaptureFacts(
-            segmentBreaks: 2, flaggedSeams: 2, unresolvedChrome: 2,
+            flaggedSeams: 2, unresolvedChrome: 2,
             isIncomplete: true, orderAssumed: true
         )
         guard case .imperfect(_, let all) = CaptureCondition(ready: facts) else {
@@ -91,7 +78,6 @@ struct CaptureConditionTests {
     /// a misjoined image needs a drag; an assumed order needs neither.
     @Test(arguments: [
         (Imperfection.Kind.endedEarly, false),
-        (Imperfection.Kind.gaps, false),
         (Imperfection.Kind.unresolvedBars, true),
         (Imperfection.Kind.flaggedJoins, true),
         (Imperfection.Kind.orderAssumed, false),
@@ -99,7 +85,6 @@ struct CaptureConditionTests {
     func liningUpHelpsOnlyAlignmentProblems(kind: Imperfection.Kind, expected: Bool) throws {
         let facts: CaptureFacts = switch kind {
         case .endedEarly: CaptureFacts(isIncomplete: true)
-        case .gaps: CaptureFacts(segmentBreaks: 1)
         case .unresolvedBars: CaptureFacts(unresolvedChrome: 1)
         case .flaggedJoins: CaptureFacts(flaggedSeams: 1)
         case .orderAssumed: CaptureFacts(orderAssumed: true)

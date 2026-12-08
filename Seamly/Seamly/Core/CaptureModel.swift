@@ -40,7 +40,7 @@ struct Capture: Identifiable {
 
     /// The composite's layout, walked ONCE per capture value rather than per property read.
     ///
-    /// `placement` was computed, and `pixelSize`, `findings`, `flaggedCount`, `gapCount` and
+    /// `placement` was computed, and `pixelSize`, `findings`, `flaggedCount` and
     /// `displayMarks` each re-derived it — so one `ReviewScreen` body pass walked the manifest
     /// about nine times, on the main actor, and a pinch did that on every gesture tick because
     /// `zoom` is `@State`. Each walk sorts the keyframes and resolves chrome per frame.
