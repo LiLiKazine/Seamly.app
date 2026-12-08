@@ -20,8 +20,8 @@ Direction **Paper**; IA **return-home**. Four screens and two sheets:
   its overflow.
 - **Review** is the capture at length, with a margin rail at regular width.
 - **Repair is a queue** (`Features/Repair/RepairQueueView.swift`, `RepairQueueModel.swift`):
-  the capture enumerates its own problems and asks about them one at a time — seams, bars
-  and gaps — with a wide affirmative answer, because most flagged seams turn out fine and
+  the capture enumerates its own problems and asks about them one at a time — seams and
+  bars — with a wide affirmative answer, because most flagged seams turn out fine and
   the common case must be one tap. Numeric steppers live behind an explicit *Adjust
   manually* path. That is a narrow secondary affordance, **not** a return of the old
   `EditView` form, which was a test harness rather than a design.
@@ -73,18 +73,21 @@ is gone.
    `ASSETCATALOG_COMPILER_APPICON_NAME`; the catalog cannot be shared with the app's because
    target membership follows the folder (`docs/logs/2026-08-22-03-broadcast-extension-icon.md`).
 
-One known gap is tracked as a `withKnownIssue` test, not hidden:
+One known issue is tracked as a test, not hidden:
 
 - The dense live-frame regression oracle still needs a real capture; the existing device
-  fixtures (`RealDevice/baidu-*`) come from a *broken* capture with fast-flick gaps, and
-  still split a clean downward scroll into 4 segments —
-  `docs/logs/2026-07-05-03-real-frame-orientation-and-signal-fix.md`
+  fixtures (`RealDevice/baidu-*`) come from a *broken* capture with fast-flick gaps, and the
+  planner cannot chain them as one clean downward scroll —
+  `docs/logs/2026-07-05-03-real-frame-orientation-and-signal-fix.md`. It is
+  `baidu_clean_downward_scroll_plans_as_one_chain` in `stitch-core/tests/source_planning.rs`,
+  marked `#[should_panic]` over the unchanged one-chain assertion (and `#[ignore]`, like every
+  real-fixture Rust test: run them with `cargo test … -- --ignored`).
 
 Do not "fix" this by relaxing the assertion. If you make it pass legitimately, remove the
-`withKnownIssue` and say so.
+`should_panic` and say so.
 
-Closed since: `BatchStitcher` mis-scoring scroll direction on image-heavy content (issue #2)
-— the video tier now stitches into one continuous segment. Its last break was blamed on an
+Closed since: the old Swift planner (`BatchStitcher`) mis-scoring scroll direction on
+image-heavy content (issue #2) — the video tier now stitches into one continuous segment. Its last break was blamed on an
 "unmatchable" fixture keyframe for two cycles; the real cause was `OffsetMatcher` discarding
 large offsets, `docs/logs/2026-08-08-02-masked-overlap-floor.md`.
 
@@ -117,9 +120,17 @@ clears 4.5:1. If you change one, re-check it.
 
 ## Architecture
 
-Four products: `StitchKit` (local SwiftPM package, the pure core), `Seamly` (SwiftUI app),
-`SeamlyBroadcast` (Broadcast Upload Extension), and `stitch-cli` (a package executable for
-visual triage). They hand off through an App Group container.
+Four parts: the Rust workspace (`Seamly/Rust/crates/`, **the one core** — it plans every
+source, writes every record, and draws every preview, PNG and PDF), `StitchKit` (local SwiftPM
+package: frame selection, keyframe I/O and the App Group store the extension shares), `Seamly`
+(SwiftUI app) and `SeamlyBroadcast` (Broadcast Upload Extension). The extension and the app hand
+off through an App Group container. The extension does **not** link the Rust bridge.
+
+**One planner, one writer, one renderer.** There is no second implementation of any of them in
+Swift, and none should be added: `BatchStitcher`, `Compositor`, `stitch-cli` and
+`StitchAssembler`'s geometry and drawing were retired by
+`docs/logs/2026-12-08-01-rust-one-core.md`. A saved Stitch is **one continuous chain** — segment
+breaks (gaps) no longer exist; frames that don't chain leave a failed Source image set instead.
 
 ### The invariant that matters most
 
@@ -127,14 +138,14 @@ visual triage). They hand off through an App Group container.
 
 `SeamlyBroadcast` profiles each frame, banks a keyframe when the view has scrolled far
 enough, writes raw BGRA bytes, and appends a manifest entry. It computes **no** order, **no**
-seams, **no** segment breaks, **no** chrome measurements. All of it is re-derived from the keyframes
-at import by `BatchStitcher`, via `StitchAssembler.resolveGeometry`, which then *overwrites*
-the extension's manifest.
+seams, **no** chrome measurements. All of it is derived from the keyframes at import, when the
+app adopts them as a Source image set and Rust plans it (`plan_source`, strategy
+`RecoverOrInputOrder`); the extension's manifest is only a list of frames.
 
 This is a deliberate reversal of the original streaming design (a live tracker in the
 extension lost lock and produced nothing). If you find yourself adding geometry computation
-to `SampleHandler`, that's the wrong side of the boundary — put it in `BatchStitcher`, where
-it has the whole frame set, can be re-run after a fix, and is testable off-device.
+to `SampleHandler`, that's the wrong side of the boundary — put it in `stitch-core`'s planner,
+where it has the whole frame set, can be re-run after a fix, and is testable off-device.
 
 The extension is also under a hard **~50 MB** footprint ceiling: hold at most one frame,
 `autoreleasepool` per frame, keep everything else 1-D, and never add an encoder or a GPU
@@ -154,8 +165,13 @@ window with its own per-item lock. Swift's part:
    `source-images/`. A Stitch's `manifest.json` is only ever written by Rust. The App Group is the
    extension's store and keeps Swift's `SessionStore`; the app reads it and removes what it adopted.
 2. **Everything goes through `StitchServicing`** — `listLibrary`, `stitchSource`, `delete`,
-   `openStitch`, `applyRepair` (one batch against the revision it opened). Never rewrite or remove
-   anything under `sessions/` or `source-images/` from Swift.
+   `openStitch`, `applyRepair` (one batch against the revision it opened), `renderPreview`,
+   `exportPNG`, `exportPDF`. Never rewrite or remove anything under `sessions/` or
+   `source-images/` from Swift.
+3. **Swift places nothing by its own rule.** Every opened Stitch carries Rust's layout
+   (`OpenedStitch.placement`, `Core/Placement.swift`), and the margin marks, findings and image all
+   resolve from it. A Stitch Rust cannot lay out (a missing seam, no `profile.icc`) is reported
+   unreadable rather than drawn with a guess.
 
 Rust publishes a Stitch in one rename, so an open never sees one half-written. Within a window,
 `CaptureModel` runs a Stitch's opens and repairs one at a time so their results adopt in order.
@@ -169,14 +185,20 @@ keys, because a save rewrites the whole file. Change both together, with the fix
 No Vision. `VNTranslationalImageRegistrationRequest` is *not* used — its global registration
 is corrupted by fixed chrome and isn't pixel-exact. Instead:
 
-`VerticalProfile` renders each frame small and sRGB and reduces every row to a short vector
-of BT.601 luma samples (a **row signature**), with `vDSP` supplying row mean and variance.
-`OffsetMatcher` scores candidate offsets by variance-weighted MAD over those signatures.
-`ChromeStaticRowDetector` supplies a same-screen static-row signal; `BatchStitcher` combines it with
-aligned seam residuals to persist chrome per keyframe UUID. Matching and full-resolution refinement
-use asymmetric masks when adjacent frames have different chrome. `Compositor` resolves per-edge
-user overrides over automatic measurements, snaps each seam to pixel-exactness, and draws **hard
-cuts** — never feathered.
+Planning is `stitch-core` (`planning.rs` with `profile.rs`, `matching.rs`, `bars.rs`,
+`refinement.rs`). It reduces every row of a small sRGB rendering to a short vector of BT.601 luma
+samples (a **row signature**), scores candidate offsets by variance-weighted MAD over those
+signatures, derives each frame's bars (chrome) from a same-screen static-row signal plus aligned
+seam residuals, and freezes each seam with a ±16 px full-resolution search — at planning time
+only. Matching and refinement use asymmetric masks when adjacent frames have different chrome.
+The order strategy follows the source: `AnyChain` (Photos — picker order means nothing),
+`RecoverOrInputOrder` (broadcast), `InputOrder` (video). `render.rs` then draws the saved
+geometry exactly — user overrides over automatic bars, **hard cuts**, never feathered — and
+`export.rs` writes the PNG and the paginated PDF in bands, tagged with the Stitch's own ICC.
+
+Swift's `VerticalProfile` / `OffsetMatcher` / `ChromeStaticRowDetector` remain in `StitchKit`
+only to *select* keyframes (has the view scrolled far enough?) in the extension and from video;
+they decide nothing that is saved.
 
 Two conventions are load-bearing, each paid for with a real bug (see `DECISIONS.md`):
 
@@ -198,10 +220,11 @@ Two conventions are load-bearing, each paid for with a real bug (see `DECISIONS.
   single source of truth for captures. `StitchKit`'s types are `Sendable` value types.
 - **Pure app-level types are `nonisolated`.** The app target sets
   `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, so anything meant to be usable off the main
-  actor (`CaptureCondition`, `CaptureFacts`, `ZoomState`, `StitchAssembler`, `SourceImageStore`)
+  actor (`CaptureCondition`, `CaptureFacts`, `ZoomState`, `Placement`, `SourceImageStore`)
   must say so. SwiftUI views must **not**.
-- **Apple adapters use first-party frameworks.** The Rust Photos planner uses BoltFFI for its
-  native bridge. Generate its local Swift package before building the Xcode project.
+- **Apple adapters use first-party frameworks.** Swift decodes (ImageIO, AVFoundation), and the
+  app reaches Rust through BoltFFI (`stitch-bridge`). Generate its local Swift package before
+  building the Xcode project.
 
 ## Error handling
 
@@ -218,7 +241,7 @@ Do, in order of preference:
   `Capture.Phase.failed`), or log via `Diagnostics`.
 - **Never show a raw error to a user.** `StitchKit`'s error types are plain `Error` enums, so
   `localizedDescription` bridges them to *"The operation couldn't be completed.
-  (StitchKit.Compositor.CompositorError error 1.)"*. Anything user-visible goes through
+  (StitchKit.KeyframeIO.IOError error 1.)"*. Anything user-visible goes through
   `CaptureCondition.message(for:)`; the raw error still goes to `Diagnostics`.
 - **Ignore explicitly and narrowly** when you must: catch it and comment why — e.g.
   `catch { /* best-effort cleanup; source already gone */ }`. If a reviewer can't tell the
@@ -254,11 +277,16 @@ swift test --package-path Seamly/StitchKit --filter OffsetMatcherTests
 # system — never hand-edit the PNGs, and never update just one of the two.
 swift scripts/make-app-icon.swift
 
-# Visual triage on a real file — run this before believing a stitch is correct
-cd Seamly/StitchKit
-swift run stitch-cli video ~/Pictures/scroll.mp4 --out /tmp/stitch
-# --prefix required: RealDevice/ holds three unrelated captures
-swift run stitch-cli images ./Tests/StitchKitTests/Fixtures/RealDevice --prefix youtube --out /tmp/stitch
+# Real-fixture Rust tests (planning parity over every real set, the baidu known issue) are
+# #[ignore]d: they need the fetched fixtures and macOS ImageIO.
+cargo test --manifest-path Seamly/Rust/Cargo.toml --workspace -- --ignored
+
+# Visual triage — run this before believing a stitch is correct. There is no CLI until the
+# Rust one exists; RenderParityTests writes every fixture's Rust PNG and PDF into the folder
+# SEAMLY_DUMP_RENDERS names (TEST_RUNNER_ passes it through xcodebuild), and nothing otherwise.
+TEST_RUNNER_SEAMLY_DUMP_RENDERS=/tmp/renders xcodebuild -project Seamly/Seamly.xcodeproj \
+  -scheme Seamly -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -only-testing:SeamlyTests/RenderParityTests test
 
 # Build (simulator) — verified working
 xcodebuild -project Seamly/Seamly.xcodeproj -scheme Seamly \
@@ -292,19 +320,21 @@ team under *Signing & Capabilities*, ▶ Run. No API keys or configuration neede
 
 ## Key locations
 
-- **Core (start here):** `Seamly/StitchKit/Sources/StitchKit/`
+- **Frame picking and the extension's store:** `Seamly/StitchKit/Sources/StitchKit/`
   — `VerticalProfile`/`FrameProfile` (signal), `OffsetMatcher` (matching),
   `ChromeDomain`/`ChromeStaticRowDetector` (per-keyframe chrome + row signal),
-  `KeyframeSelector`/`ScrollCaptureDriver` (frame picking),
-  `BatchStitcher` (order recovery + manifest), `Compositor` (assembly, PDF),
+  `KeyframeSelector`/`ScrollCaptureDriver`/`VideoKeyframeSource` (frame picking),
   `StitchSession`/`SessionStore`/`KeyframeIO`/`Diagnostics` (persistence),
   `AppGroup` (identifiers shared with the extension)
-- **Rust:** `Seamly/Rust/crates/` — `stitch-core` (Photos planner, saved-Stitch model, repairable joins, repair
-  rules), `stitch-store` (manifest codec, open, atomic repair save), `stitch-bridge` (the BoltFFI
-  surface `scripts/build-rust-apple.sh` packages for Swift)
+- **Rust (the core — start here):** `Seamly/Rust/crates/` — `stitch-core` (`plan_source` for
+  every source, saved-Stitch model, repairable joins and repair rules, `render` layout and pixels,
+  `export` PNG/PDF), `stitch-store` (Source image set adoption, stitching, Library listing, delete,
+  manifest codec, open, atomic repair save, preview and export from a Stitch's folder; one lock per
+  item), `stitch-bridge` (the BoltFFI surface `scripts/build-rust-apple.sh` packages for Swift)
 - **App:** `Seamly/Seamly/` — `AppShell` (routing), `Core/` (`CaptureModel`,
   `RustStitchService` (every app-store call, through Rust), `SourceImageStore` (stages frames),
-  `StitchAssembler`, `Capture+Design`, `AppGroup+Observer`), `DesignSystem/`
+  `Placement` (Rust's layout, as Swift reads it), `StitchAssembler` (frame reads for the repair
+  queue's join crops only), `Capture+Design`, `AppGroup+Observer`), `DesignSystem/`
   (`Tokens/SeamlyTokens`, `Components/` — 20 components in seven folders — plus
   `CaptureGeometry` (the one coordinate space), `CaptureView` (the shared capture surface),
   `CaptureFinding` (a capture's own problems, enumerated), `ZoomState`, and `CaptureCondition`
@@ -313,8 +343,10 @@ team under *Signing & Capabilities*, ▶ Run. No API keys or configuration neede
 - **Extension:** `Seamly/SeamlyBroadcast/SampleHandler.swift` — plus its own
   `Assets.xcassets` holding the app icon, which the broadcast picker needs and cannot
   inherit from the app
-- **Tests:** `Seamly/StitchKit/Tests/StitchKitTests/` (the bulk) ·
-  `Seamly/SeamlyTests/` (app-level import/assembly) · `Seamly/SeamlyUITests/`
+- **Tests:** `Seamly/Rust/crates/*/tests/` (planning, store, render, export) ·
+  `Seamly/StitchKit/Tests/StitchKitTests/` (frame picking, I/O) · `Seamly/SeamlyTests/`
+  (app-level import, repair, and `RenderParityTests`, which pins each fixture's render by digest) ·
+  `Seamly/SeamlyUITests/`
 - **Fixtures:** `Seamly/StitchKit/Tests/StitchKitTests/Fixtures/` — synthetic, `wikipedia.png`,
   `Example/`, `RealDevice/` (broadcast keyframes), `Screenshots/` (Photos-app screenshots),
   `Screenshots2/` (same, but with a live clock inside the bars), `Screenshots3/` (a large scroll
@@ -352,11 +384,11 @@ shattered while the suite stayed green. So:
 - Prefer **real pixels**. A green synthetic suite is necessary but not sufficient.
 - Fixtures must be **full resolution** — a different downsample changes `rowScale` and so
   matching. (`RealDevice/youtube-*` is a documented exception — see its README.)
-- For anything visual, render the output and **look at it** (`stitch-cli`). A stitch can
+- For anything visual, render the output and **look at it** (`SEAMLY_DUMP_RENDERS`, above). A stitch can
   clear every structural gate — right order, no breaks, high confidence — and still be
   plainly wrong; the translucent-chrome bug did exactly that.
-- When a test can't yet pass honestly, use `withKnownIssue` with a link to its decision
-  log. Never fake green.
+- When a test can't yet pass honestly, use `withKnownIssue` (Swift) or `#[should_panic]` on
+  the unchanged assertion (Rust) with a link to its decision log. Never fake green.
 
 ## Gotchas
 
@@ -391,8 +423,10 @@ shattered while the suite stayed green. So:
 - **A stopped broadcast doesn't fire `scenePhase`** when stopped from Control Center, so the
   extension posts a Darwin notification that `AppGroup.startBroadcastFinishObserver()`
   bridges to `NotificationCenter`. The foreground scan is still the source of truth.
-- **Display proxies are capped at 4096 px tall.** A GPU texture tops out ~16,384 px/side, so
-  a full-res stitch cannot render as one texture — never bind a full composite to an `Image`.
+- **Display proxies are capped at 4096 px tall** (`render::PREVIEW_MAX_HEIGHT`, which
+  `render_preview` box-averages down to). A GPU texture tops out ~16,384 px/side, so a full-res
+  stitch cannot render as one texture — never bind a full composite to an `Image`; files go
+  through `exportPNG` / `exportPDF`.
 - **Landscape iPhone is unproven on screen.** `SeamlyLayout.isShort` moves the position scale
   under the sheet, and no automated run has ever photographed it: `XCUIDevice.shared.orientation`
   rotates the screenshot buffer but the app's window scene does not resize, so every landscape
@@ -404,15 +438,21 @@ shattered while the suite stayed green. So:
 - **`#expect` over `contains(where:)` / `allSatisfy` won't compile** — the macro loses the
   `rethrows` conversion and demands a `try`. Bind to a local first. Not a `SWIFT_VERSION`
   artifact; it reproduces in `StitchKit`'s Swift 6 tests too.
-- **`StitchAssembler.composite` no longer refines — it draws the manifest verbatim.**
-  `freezeGeometry` (import-time only) is where the ±16 px seam search now happens; `composite`
-  and `writePDF` build `Compositor(refinementDelta: 0)`, which collapses the search range to
-  `lo == hi == provisional`. This is load-bearing for guided repair: a user's hand-aligned
-  `provisionalDy` is exactly what gets drawn, with nothing re-searching around it. **Freezing
-  must never move into the draw path** (`assemble`, `fullComposite`, `exportPDF`, or the
-  re-assembly after `openStitch` / `applyRepair`) — it would re-center its ±16 px window on the user's own value and can
-  silently move it, undoing a repair the next time the app opens. See
+- **Rust's renderer never refines — it draws the manifest verbatim.** The ±16 px seam search
+  happens once, when `stitch-core` plans a source; `render::layout` places every join at its
+  stored `dy`. This is load-bearing for guided repair: a user's hand-aligned `provisionalDy` is
+  exactly what gets drawn, with nothing re-searching around it. **Refinement must never move into
+  the draw path** (`render`, `export`, `render_preview`, or anything run after `openStitch` /
+  `applyRepair`) — it would re-center its ±16 px window on the user's own value and can silently
+  move it, undoing a repair the next time the app opens. See
   `docs/logs/2026-08-18-01-frozen-geometry.md` and `[GR-1]` in `DECISIONS.md`.
+- **Broadcast planning is quadratic.** `RecoverOrInputOrder` matches every ordered pair (about
+  12 ms a pair on an M-series Mac, so 36 keyframes take ~15 s; a phone is slower). Video's
+  `InputOrder` is linear, and Photos' `AnyChain` refuses more than 20 frames.
+- **Pre-release manifests are unreadable.** `manifest.rs` rejects unknown keys and a saved Stitch
+  must have every seam and a `profile.icc`; anything older than
+  `docs/logs/2026-12-08-01-rust-one-core.md` simply doesn't list. There is no migration, by
+  design.
 - **A SwiftUI `.frame(w,h).clipped()` thumbnail can still report an inflated tap/accessibility
   frame.** `.clipped()` only affects painting; without an explicit `.contentShape(Rectangle())`,
   the hit-test and accessibility geometry follow the *unclipped* content's own render size. This

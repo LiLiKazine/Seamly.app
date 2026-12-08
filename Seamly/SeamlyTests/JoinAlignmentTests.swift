@@ -6,7 +6,7 @@ import StitchKit
 @testable import Seamly
 
 /// `JoinAlignment` takes its bounds and content rows from Rust (`StitchJoin`), and keeps one rule of
-/// its own: `Compositor.plan`'s placement of the lower frame, which the preview has to draw. A
+/// its own: the renderer's placement of the lower frame (Rust's `render::layout`). A
 /// preview that drifts from the export is how it starts promising something the exported image
 /// will not honour — so the join Rust opens is asserted against a real composite here, not trusted.
 struct JoinAlignmentTests {
@@ -71,7 +71,7 @@ struct JoinAlignmentTests {
         #expect(alignment.lowerSourceStart == 350)   // 600 - 250
     }
 
-    /// `Compositor` clamps the lower frame's first row into its content band. The preview must
+    /// Rust's renderer clamps the lower frame's first row into its content band. The preview must
     /// clamp identically, or it would show rows the export does not draw.
     @Test func theLowerFramesFirstRowIsClampedIntoItsContentBand() {
         let wide = JoinAlignment(join: join(dy: 10_000, upperContentBottom: 570, lowerContentTop: 40,

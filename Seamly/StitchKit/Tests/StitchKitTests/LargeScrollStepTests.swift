@@ -56,7 +56,7 @@ import Foundation
     static let fixtures = [screenshots3, screenshots4]
 
     /// Provisional offsets are quantized to profile rows (`rowScale` ≈ 4.5 px at 1320×2868), so a
-    /// correct match can sit a row or two off the raw-pixel truth before `Compositor` refines it.
+    /// correct match can sit a row or two off the raw-pixel truth before planning's full-resolution seam search refines it.
     static let rowTolerance = 10
 
     static let frameHeight = 2868

@@ -13,7 +13,7 @@ use flate2::write::ZlibEncoder;
 
 use crate::render::{FrameSource, Layout, RenderError, render_rows};
 
-/// `Compositor.pdfPageHeightLimit`: taller Stitches are split across pages of at most this many
+/// The retired Swift `Compositor.pdfPageHeightLimit`: taller Stitches are split across pages of at most this many
 /// rows (one row is one point), below the height PDF viewers reliably open.
 pub const PDF_PAGE_HEIGHT_LIMIT: u32 = 14_400;
 

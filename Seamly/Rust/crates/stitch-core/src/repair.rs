@@ -1,6 +1,6 @@
 //! Which joins a saved Stitch can repair, and how one batch of answers changes it.
 //!
-//! Join geometry mirrors Swift's `JoinAlignment` (itself a copy of `Compositor.plan`'s placement
+//! Join geometry mirrors Swift's `JoinAlignment` (itself a copy of `render::layout`'s placement
 //! rule); bar answers use `StitchSession.setChromeOverride`'s clamp.
 
 use std::fmt;

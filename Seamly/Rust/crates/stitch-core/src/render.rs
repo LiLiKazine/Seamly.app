@@ -2,8 +2,8 @@
 //!
 //! The geometry is frozen when the Stitch is planned and changed only by a person's repair, so
 //! nothing here measures or refines: each join is a hard cut at the stored `dy`, each frame's
-//! resolved bars are cropped, and the global trim is applied last. This is `Compositor`'s layout
-//! rule at `refinementDelta: 0`, which is the only way the app ever drew.
+//! resolved bars are cropped, and the global trim is applied last. This is the retired Swift
+//! `Compositor`'s layout rule at `refinementDelta: 0`, which is the only way the app ever drew.
 //!
 //! Pixels are tightly packed, premultiplied BGRA, top row first, in the Stitch's own colour space.
 //! Rendering works in bands of rows, so a Stitch taller than any one buffer can still be written.
@@ -168,7 +168,7 @@ pub fn layout(stitch: &SavedStitch) -> Result<Layout, RenderError> {
     }
 
     let total: i64 = strips.iter().map(|s| s.2).sum();
-    // The trim is ignored when it would leave nothing, as `Compositor.applyTrim` ignores it.
+    // The trim is ignored when it would leave nothing, as the retired `Compositor.applyTrim` did.
     let (top_trim, bottom_trim) = (stitch.top_trim.max(0), stitch.bottom_trim.max(0));
     let window = if total - top_trim - bottom_trim > 0 {
         top_trim..total - bottom_trim

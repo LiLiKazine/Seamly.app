@@ -1,6 +1,6 @@
 # 2026-12-08-01: One Rust core — planning, saving and drawing
 
-**Status:** In progress (Phase 0 done)
+**Status:** Implemented
 
 Spec: `docs/superpowers/specs/2026-12-08-rust-one-core-design.md`.
 Plan: `docs/superpowers/plans/2026-12-08-rust-one-core.md`.
@@ -140,6 +140,18 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   need. `RenderParityTests` now pins each fixture's pixels by digest, taken from renders that
   were byte-identical to `Compositor`'s.
 
+### Closing (Task 13)
+
+- `README.md` and `CLAUDE.md` describe the one core: Rust plans, saves and draws; `StitchKit` only
+  picks frames and keeps the extension's store; the extension does not link the bridge. The
+  `stitch-cli` and `stitch-harness` sections are gone; visual triage is `RenderParityTests` with
+  `SEAMLY_DUMP_RENDERS` until the Rust CLI exists. The frozen-geometry gotcha now guards Rust's
+  draw path, and two new gotchas record quadratic broadcast planning and unreadable pre-release
+  manifests. The glossary's Source image set entry names the failed state.
+- Comments that described current behaviour with a retired name now name `render::layout` or the
+  planner's seam search; references that only explain where a number came from keep the retired
+  name, marked retired.
+
 ## What Was Discovered
 
 - **The one parity difference is a Rust win.** On `DSNN4777.MP4`, `BatchStitcher` joined keyframes
@@ -198,3 +210,23 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
 - **The iPad export sheet opens at a detent that hides "Export PDF".** Its row sits below the
   visible edge until the sheet is dragged up, and a tap there dismisses the sheet. Not changed
   here.
+
+## Commits
+
+| Commit | Change |
+|---|---|
+| `20b7033` | Design and plan |
+| `5a041aa` | Design system: gaps removed, Source image set states added |
+| `e372d7d` | `stitch-core` plans any source through one planner |
+| `aa322ca` | Bridge: plan any source with an explicit order strategy |
+| `65f2b85` | Every import saves a Source image set and plans through Rust |
+| `36d6149` | Home opens on the newest item, including a failed set |
+| `ed8a6c9` | UI tests reset Source image sets too |
+| `258491b` | Rust pinned to `BatchStitcher`'s results; `BatchStitcher` retired |
+| `aff98e0` | A saved Stitch is one chain — gaps removed |
+| `83ac4f5` | Rust adopts, stitches, lists and deletes Source image sets |
+| `6af90ad` | Swift publishes, lists and deletes through Rust |
+| `33db811` | Rust lays out and draws a saved Stitch |
+| `cf965d1` | Rust writes a saved Stitch as PNG and PDF |
+| `f7e3ce9` | Swift shows and exports Rust's renders; `Compositor` retired |
+| (closing) | Docs: README, CLAUDE.md, glossary, this log |

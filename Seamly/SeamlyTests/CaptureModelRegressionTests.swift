@@ -106,10 +106,9 @@ struct CaptureModelRegressionTests {
         // that it eventually clears (deleting the increment/decrement pair entirely would leave
         // it permanently `false` and still pass a clears-eventually-only assertion).
         //
-        // What makes that observable is *not* a slow composite — this session has no seams, so
-        // `Compositor.refineSeams` maps over nothing and takes the cheap path. It is that
-        // `assemble` is `@MainActor` and raises the counter **synchronously, before its first
-        // suspension point** (the `await` on the detached composite). So the flag is already up
+        // What makes that observable is *not* a slow render. It is that `assemble` is
+        // `@MainActor` and raises the counter **synchronously, before its first suspension
+        // point** (the `await` on Rust's preview render). So the flag is already up
         // the moment the child task starts running, rather than being set somewhere inside the
         // pixel work where a poll could slip past it; the loop below only has to yield the main
         // actor once so the child can begin.
