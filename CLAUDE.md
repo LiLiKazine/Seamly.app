@@ -367,6 +367,11 @@ shattered while the suite stayed green. So:
   `StitchKit`'s own tests *are* Swift 6.
 - **Schemes are shared** (`Seamly`, `SeamlyBroadcast`), so `xcodebuild` works from a fresh
   checkout without opening Xcode first.
+- **Xcode Cloud generates the Rust binding package itself.** `stitch-bridge/dist/apple` is
+  gitignored, so a fresh clone cannot resolve packages until it exists.
+  `Seamly/ci_scripts/ci_post_clone.sh` (beside the `.xcodeproj`, where Xcode Cloud looks for it)
+  installs a minimal Rust toolchain and runs `scripts/build-rust-apple.sh`. Keep that script
+  runnable from a bare machine: it is the only way CI gets the package.
 - **Bundle ids:** app `io.github.lilikazine.Seamly`, extension
   `io.github.lilikazine.Seamly.Broadcast`, App Group
   `group.io.github.lilikazine.Seamly`. Signing needs your own team, and the app and
