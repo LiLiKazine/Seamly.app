@@ -35,7 +35,7 @@ pub(super) async fn run<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PhotoPlanRequest;
+    use crate::SourcePlanRequest;
     use std::sync::mpsc;
     use std::thread;
 
@@ -43,7 +43,7 @@ mod tests {
     fn computation_runs_off_the_polling_thread() {
         let polling_thread = thread::current().id();
         let worker_thread =
-            futures_executor::block_on(run(PhotoPlanRequest::new().cancelled, || {
+            futures_executor::block_on(run(SourcePlanRequest::new().cancelled, || {
                 Ok(thread::current().id())
             }))
             .unwrap();
@@ -62,7 +62,7 @@ mod tests {
         let (release, wait_release) = mpsc::channel();
         let active_finished = Arc::new(AtomicBool::new(false));
         let finished = active_finished.clone();
-        let active_request = PhotoPlanRequest::new();
+        let active_request = SourcePlanRequest::new();
         let mut active = Box::pin(run(active_request.cancelled.clone(), move || {
             started.send(()).unwrap();
             wait_release.recv().unwrap();
@@ -74,7 +74,7 @@ mod tests {
         wait_started.recv().unwrap();
         let queued_started = Arc::new(AtomicBool::new(false));
         let started = queued_started.clone();
-        let queued_request = PhotoPlanRequest::new();
+        let queued_request = SourcePlanRequest::new();
         let mut queued = Box::pin(run(queued_request.cancelled.clone(), move || {
             started.store(true, Ordering::SeqCst);
             Ok(())

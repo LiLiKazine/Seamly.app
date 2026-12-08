@@ -44,11 +44,33 @@ pub struct PlannedBars {
 
 #[data]
 #[derive(Clone, Debug)]
-pub struct PlannedPhotos {
+pub struct PlannedSource {
     pub ordered_input_indices: Vec<u32>,
     pub seams: Vec<PlannedSeam>,
     pub automatic_bars: Vec<PlannedBars>,
     pub order_assumed: bool,
+}
+
+/// How a source's frame order is decided; mirrors `stitch_core::OrderStrategy`.
+#[data]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeOrderStrategy {
+    /// Photos: any continuous chain, at most 20 frames.
+    AnyChain,
+    /// Broadcast: recover from overlap, then capture order.
+    RecoverOrInputOrder,
+    /// Video: decode order, never reordered.
+    InputOrder,
+}
+
+impl From<BridgeOrderStrategy> for stitch_core::OrderStrategy {
+    fn from(strategy: BridgeOrderStrategy) -> Self {
+        match strategy {
+            BridgeOrderStrategy::AnyChain => Self::AnyChain,
+            BridgeOrderStrategy::RecoverOrInputOrder => Self::RecoverOrInputOrder,
+            BridgeOrderStrategy::InputOrder => Self::InputOrder,
+        }
+    }
 }
 
 #[error]
@@ -71,26 +93,27 @@ impl std::error::Error for BridgePlanningError {}
 
 #[export]
 #[derive(Default)]
-pub struct PhotoPlanRequest {
+pub struct SourcePlanRequest {
     cancelled: Arc<AtomicBool>,
 }
 
 #[export]
-impl PhotoPlanRequest {
+impl SourcePlanRequest {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn cancellation(&self) -> PhotoPlanCancellation {
-        PhotoPlanCancellation {
+    pub fn cancellation(&self) -> SourcePlanCancellation {
+        SourcePlanCancellation {
             cancelled: self.cancelled.clone(),
         }
     }
 
-    pub async fn plan_photos(
+    pub async fn plan_source(
         &self,
         inputs: Vec<SourceFile>,
-    ) -> Result<PlannedPhotos, BridgePlanningError> {
+        strategy: BridgeOrderStrategy,
+    ) -> Result<PlannedSource, BridgePlanningError> {
         planning_worker::run(self.cancelled.clone(), move || {
             if inputs.len() < 2 {
                 return Err(BridgePlanningError::InsufficientInput);
@@ -99,7 +122,7 @@ impl PhotoPlanRequest {
                 .into_iter()
                 .map(read_source)
                 .collect::<Result<Vec<_>, _>>()?;
-            calculate(frames)
+            calculate(frames, strategy.into())
         })
         .await
     }
@@ -108,12 +131,12 @@ impl PhotoPlanRequest {
 // Give the cancellation handler its own native handle. Swift can transfer the two
 // generated (non-Sendable) wrappers independently to their respective executors.
 #[export]
-pub struct PhotoPlanCancellation {
+pub struct SourcePlanCancellation {
     cancelled: Arc<AtomicBool>,
 }
 
 #[export]
-impl PhotoPlanCancellation {
+impl SourcePlanCancellation {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -144,8 +167,11 @@ fn read_source(input: SourceFile) -> Result<(u32, u32, Vec<u8>), BridgePlanningE
     Ok((input.width, input.height, bytes))
 }
 
-fn calculate(frames: Vec<(u32, u32, Vec<u8>)>) -> Result<PlannedPhotos, BridgePlanningError> {
-    use stitch_core::{FrameView, OrderStrategy, PlanError};
+fn calculate(
+    frames: Vec<(u32, u32, Vec<u8>)>,
+    strategy: stitch_core::OrderStrategy,
+) -> Result<PlannedSource, BridgePlanningError> {
+    use stitch_core::{FrameView, PlanError};
     let views = frames
         .iter()
         .map(|(width, height, bytes)| {
@@ -153,13 +179,12 @@ fn calculate(frames: Vec<(u32, u32, Vec<u8>)>) -> Result<PlannedPhotos, BridgePl
                 .map_err(|_| BridgePlanningError::InvalidInput)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let plan =
-        stitch_core::plan_source(&views, OrderStrategy::AnyChain).map_err(|error| match error {
-            PlanError::InsufficientInputs => BridgePlanningError::InsufficientInput,
-            PlanError::InvalidInputs => BridgePlanningError::InvalidInput,
-            PlanError::DisconnectedSet => BridgePlanningError::Disconnected,
-        })?;
-    Ok(PlannedPhotos {
+    let plan = stitch_core::plan_source(&views, strategy).map_err(|error| match error {
+        PlanError::InsufficientInputs => BridgePlanningError::InsufficientInput,
+        PlanError::InvalidInputs => BridgePlanningError::InvalidInput,
+        PlanError::DisconnectedSet => BridgePlanningError::Disconnected,
+    })?;
+    Ok(PlannedSource {
         ordered_input_indices: plan.ordered_input_indices,
         seams: plan
             .seams
@@ -199,7 +224,8 @@ mod tests {
             height: 3,
         };
         let result = futures_executor::block_on(
-            PhotoPlanRequest::new().plan_photos(vec![input.clone(), input]),
+            SourcePlanRequest::new()
+                .plan_source(vec![input.clone(), input], BridgeOrderStrategy::InputOrder),
         );
         assert!(matches!(result, Err(BridgePlanningError::InvalidInput)));
     }

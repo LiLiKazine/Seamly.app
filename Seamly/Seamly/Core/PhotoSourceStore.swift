@@ -38,7 +38,7 @@ nonisolated struct PhotoSourceStore: Sendable {
     }
 
     func stagePhotos(_ images: [CGImage]) throws -> SavedPhotoSource {
-        guard images.count >= 2 else { throw PhotoPlanningError.insufficientInput }
+        guard images.count >= 2 else { throw SourcePlanningError.insufficientInput }
 
         let id = UUID()
         let files = FileManager.default
@@ -110,7 +110,7 @@ nonisolated struct PhotoSourceStore: Sendable {
                   frame.index == index && frame.filename == Self.filename(for: index) &&
                       frame.pixelWidth > 0 && frame.pixelHeight > 0
               }) else {
-            throw PhotoPlanningError.invalidInput
+            throw SourcePlanningError.invalidInput
         }
         return source
     }
@@ -119,9 +119,9 @@ nonisolated struct PhotoSourceStore: Sendable {
         folder(for: sourceID).appendingPathComponent(keyframe.filename)
     }
 
-    func planningInputs(for source: SavedPhotoSource) -> [PhotoPlanInput] {
+    func planningInputs(for source: SavedPhotoSource) -> [SourcePlanInput] {
         zip(source.keyframes, source.colorSpaceNames).map { keyframe, colorSpaceName in
-            PhotoPlanInput(
+            SourcePlanInput(
                 url: keyframeURL(keyframe, sourceID: source.id),
                 pixelWidth: keyframe.pixelWidth,
                 pixelHeight: keyframe.pixelHeight,

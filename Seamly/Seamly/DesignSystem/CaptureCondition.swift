@@ -175,13 +175,13 @@ nonisolated extension CaptureCondition {
             "That video couldn't be read."
         case MediaImporter.ImportError.notEnoughContent:
             "There wasn't enough here to join together."
-        case PhotoPlanningError.insufficientInput:
+        case SourcePlanningError.insufficientInput:
             photoSourceMessage(for: .insufficientInput)
-        case PhotoPlanningError.invalidInput:
+        case SourcePlanningError.invalidInput:
             photoSourceMessage(for: .invalidInput)
-        case PhotoPlanningError.disconnected:
+        case SourcePlanningError.disconnected:
             photoSourceMessage(for: .disconnected)
-        case PhotoPlanningError.unexpected:
+        case SourcePlanningError.unexpected:
             photoSourceMessage(for: .planning)
         case is KeyframeChromeValidationError:
             "What was saved about this capture doesn't add up, so it can't be rebuilt."

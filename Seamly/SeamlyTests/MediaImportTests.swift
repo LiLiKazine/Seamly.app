@@ -140,7 +140,7 @@ struct MediaImportTests {
         let first = CaptureModel(
             appContainer: root,
             groupContainer: nil,
-            photoPlanner: FixedPhotoPlanner(result: .failure(.disconnected))
+            sourcePlanner: FixedPhotoPlanner(result: .failure(.disconnected))
         )
 
         await first.importPhotos([images[1], images[2], images[0]])
@@ -153,7 +153,7 @@ struct MediaImportTests {
         let reopened = CaptureModel(
             appContainer: root,
             groupContainer: nil,
-            photoPlanner: FixedPhotoPlanner(result: .success(Self.recoveredPhotoPlan))
+            sourcePlanner: FixedPhotoPlanner(result: .success(Self.recoveredPhotoPlan))
         )
         await reopened.refresh()
         #expect(reopened.photoSources.map(\.id) == [source.id])
@@ -171,7 +171,7 @@ struct MediaImportTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let planner = PausedPhotoPlanner()
-        let model = CaptureModel(appContainer: root, groupContainer: nil, photoPlanner: planner)
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
         let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         let importing = Task { await model.importPhotos([images[1], images[2], images[0]]) }
 
@@ -190,7 +190,7 @@ struct MediaImportTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let planner = FixedPhotoPlanner(result: .success(Self.recoveredPhotoPlan))
-        let model = CaptureModel(appContainer: root, groupContainer: nil, photoPlanner: planner)
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
         let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         await model.importPhotos([images[1], images[2], images[0]])
         let stitch = try #require(model.captures.first)
@@ -199,7 +199,7 @@ struct MediaImportTests {
         let bytes = try Data(contentsOf: file)
         try FileManager.default.removeItem(at: file)
 
-        let reopened = CaptureModel(appContainer: root, groupContainer: nil, photoPlanner: planner)
+        let reopened = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
         await reopened.refresh()
         let failedStitch = try #require(reopened.captures.first)
         #expect(failedStitch.id == stitch.id)
@@ -223,7 +223,7 @@ struct MediaImportTests {
         let model = CaptureModel(
             appContainer: root,
             groupContainer: nil,
-            photoPlanner: FixedPhotoPlanner(result: .failure(.disconnected)),
+            sourcePlanner: FixedPhotoPlanner(result: .failure(.disconnected)),
             stagePhotoSource: { store, images in try await staging.stage(store, images: images) }
         )
         let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
@@ -239,11 +239,11 @@ struct MediaImportTests {
         #expect(model.importedPhotoSourceID == failure.id)
     }
 
-    private static var recoveredPhotoPlan: FrozenPhotoPlan {
-        FrozenPhotoPlan(
+    private static var recoveredPhotoPlan: FrozenSourcePlan {
+        FrozenSourcePlan(
             orderedInputIndices: [2, 0, 1],
             seams: (0..<2).map { index in
-                PhotoPlanSeam(fromIndex: index, dx: 0, dy: 140, confidence: 0.9, isLowConfidence: false)
+                SourcePlanSeam(fromIndex: index, dx: 0, dy: 140, confidence: 0.9, isLowConfidence: false)
             },
             automaticBars: [],
             orderAssumed: false
@@ -295,19 +295,19 @@ struct MediaImportTests {
     }
 }
 
-private struct FixedPhotoPlanner: PhotoPlanning {
-    let result: Result<FrozenPhotoPlan, PhotoPlanningError>
+private struct FixedPhotoPlanner: SourcePlanning {
+    let result: Result<FrozenSourcePlan, SourcePlanningError>
 
-    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
         try result.get()
     }
 }
 
-private actor PausedPhotoPlanner: PhotoPlanning {
-    private var waitingForPlan: CheckedContinuation<FrozenPhotoPlan, Never>?
+private actor PausedPhotoPlanner: SourcePlanning {
+    private var waitingForPlan: CheckedContinuation<FrozenSourcePlan, Never>?
     private var waitingForStart: CheckedContinuation<Void, Never>?
 
-    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
         await withCheckedContinuation { continuation in
             waitingForPlan = continuation
             waitingForStart?.resume()
@@ -320,7 +320,7 @@ private actor PausedPhotoPlanner: PhotoPlanning {
         await withCheckedContinuation { waitingForStart = $0 }
     }
 
-    func finish(with plan: FrozenPhotoPlan) {
+    func finish(with plan: FrozenSourcePlan) {
         waitingForPlan?.resume(returning: plan)
         waitingForPlan = nil
     }

@@ -3,9 +3,9 @@ import StitchKit
 
 nonisolated struct PhotoImportWorkflow: Sendable {
     private let sourceStore: PhotoSourceStore
-    private let planner: any PhotoPlanning
+    private let planner: any SourcePlanning
 
-    init(sourceStore: PhotoSourceStore, planner: any PhotoPlanning) {
+    init(sourceStore: PhotoSourceStore, planner: any SourcePlanning) {
         self.sourceStore = sourceStore
         self.planner = planner
     }
@@ -21,7 +21,7 @@ private actor PhotoImportCoordinator {
     private var waiters: [URL: [CheckedContinuation<Void, Never>]] = [:]
     private var publishedDestinations: [URL: UUID] = [:]
 
-    func stitch(sourceID: UUID, in sourceStore: PhotoSourceStore, with planner: any PhotoPlanning) async throws -> UUID {
+    func stitch(sourceID: UUID, in sourceStore: PhotoSourceStore, with planner: any SourcePlanning) async throws -> UUID {
         let sourceFolder = sourceStore.folder(for: sourceID)
         // While planning suspends the actor, further attempts for this source wait for its result.
         while waiters[sourceFolder] != nil {
@@ -45,7 +45,7 @@ private actor PhotoImportCoordinator {
 
         var failure: PhotoSourceFailure = .planning
         do {
-            let plan = try await planner.planPhotos(sourceStore.planningInputs(for: source))
+            let plan = try await planner.planSource(sourceStore.planningInputs(for: source), strategy: .anyChain)
             try Task.checkCancellation()
             let session = try makeSession(for: source, plan: plan)
             failure = .saving
@@ -59,7 +59,7 @@ private actor PhotoImportCoordinator {
             if error is CancellationError { throw error }
             try Task.checkCancellation()
             if failure == .planning {
-                switch error as? PhotoPlanningError {
+                switch error as? SourcePlanningError {
                 case .insufficientInput: failure = .insufficientInput
                 case .invalidInput: failure = .invalidInput
                 case .disconnected: failure = .disconnected
@@ -99,7 +99,7 @@ private actor PhotoImportCoordinator {
         return source.destinationID
     }
 
-    private func makeSession(for source: SavedPhotoSource, plan: FrozenPhotoPlan) throws -> StitchSession {
+    private func makeSession(for source: SavedPhotoSource, plan: FrozenSourcePlan) throws -> StitchSession {
         let inputs = source.keyframes
         let sortedSeams = plan.seams.sorted { $0.fromIndex < $1.fromIndex }
         guard inputs.count >= 2,
@@ -110,7 +110,7 @@ private actor PhotoImportCoordinator {
                   return seam.dy > 0 && seam.dy < preceding.pixelHeight &&
                       ChromeMeasurement.isValidConfidence(seam.confidence)
               }) else {
-            throw PhotoPlanningError.unexpected
+            throw SourcePlanningError.unexpected
         }
 
         var measurements: [Int: ChromeMeasurement] = [:]
@@ -122,7 +122,7 @@ private actor PhotoImportCoordinator {
                   bar.bottom <= inputs[bar.inputIndex].pixelHeight / 2 - bar.top,
                   ChromeMeasurement.isValidConfidence(bar.topConfidence),
                   ChromeMeasurement.isValidConfidence(bar.bottomConfidence) else {
-                throw PhotoPlanningError.unexpected
+                throw SourcePlanningError.unexpected
             }
             measurements[bar.inputIndex] = ChromeMeasurement(
                 insets: ChromeInsets(top: bar.top, bottom: bar.bottom),

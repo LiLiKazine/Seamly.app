@@ -104,7 +104,7 @@ final class CaptureModel {
     init(
         appContainer: URL = CaptureModel.appContainerURL(),
         groupContainer: URL? = AppGroup.containerURL,
-        photoPlanner: any PhotoPlanning = RustPhotoPlanner(),
+        sourcePlanner: any SourcePlanning = RustSourcePlanner(),
         stagePhotoSource: @escaping @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource = { store, images in
             try await Task.detached { try store.stagePhotos(images) }.value
         },
@@ -115,7 +115,7 @@ final class CaptureModel {
         let sourceStore = PhotoSourceStore(containerURL: appContainer, diagnostics: diagnostics)
         self.appStore = SessionStore(containerURL: appContainer)
         self.photoSourceStore = sourceStore
-        self.photoImportWorkflow = PhotoImportWorkflow(sourceStore: sourceStore, planner: photoPlanner)
+        self.photoImportWorkflow = PhotoImportWorkflow(sourceStore: sourceStore, planner: sourcePlanner)
         self.stagePhotoSource = stagePhotoSource
         self.groupStore = groupContainer.map { SessionStore(containerURL: $0) }
         self.groupContainer = groupContainer
@@ -231,7 +231,7 @@ final class CaptureModel {
             _ = try await stitchPhotoSource(source.id, photoAttempt: attemptID)
         } catch {
             guard photoImportAttemptID == attemptID, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case PhotoPlanningError.insufficientInput = error, importedPhotoSourceID == nil {
+            if case SourcePlanningError.insufficientInput = error, importedPhotoSourceID == nil {
                 lastPickupWasEmpty = true
             } else {
                 importError = CaptureCondition.message(for: error)

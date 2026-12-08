@@ -11,7 +11,7 @@ struct PhotoImportWorkflowTests {
         let picked = try fixture.stage()
         let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: DisconnectedPlanner())
 
-        await #expect(throws: PhotoPlanningError.disconnected) { try await workflow.stitch(sourceID: picked.id) }
+        await #expect(throws: SourcePlanningError.disconnected) { try await workflow.stitch(sourceID: picked.id) }
 
         let reopened = try #require(PhotoSourceStore(containerURL: fixture.container).loadSources().first)
         #expect(reopened.id == picked.id)
@@ -204,7 +204,7 @@ struct PhotoImportWorkflowTests {
         let picked = try fixture.stage()
         let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner(secondDy: 80))
 
-        await #expect(throws: PhotoPlanningError.unexpected) { try await workflow.stitch(sourceID: picked.id) }
+        await #expect(throws: SourcePlanningError.unexpected) { try await workflow.stitch(sourceID: picked.id) }
         #expect(try fixture.sources.loadSources().map(\.status) == [.failed(.planning)])
         #expect(fixture.sessions.loadAll().isEmpty)
     }
@@ -258,48 +258,48 @@ struct PhotoImportWorkflowTests {
     }
 }
 
-private struct DisconnectedPlanner: PhotoPlanning {
-    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
-        throw PhotoPlanningError.disconnected
+private struct DisconnectedPlanner: SourcePlanning {
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
+        throw SourcePlanningError.disconnected
     }
 }
 
-private struct ConnectedPlanner: PhotoPlanning {
+private struct ConnectedPlanner: SourcePlanning {
     var secondDy = 21
 
-    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
-        guard inputs.map(\.pixelWidth) == [42, 40, 41] else { throw PhotoPlanningError.invalidInput }
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
+        guard inputs.map(\.pixelWidth) == [42, 40, 41] else { throw SourcePlanningError.invalidInput }
         for input in inputs {
             _ = try Data(contentsOf: input.url)
         }
-        return FrozenPhotoPlan(
+        return FrozenSourcePlan(
             orderedInputIndices: [1, 2, 0],
             seams: [
-                PhotoPlanSeam(fromIndex: 0, dx: -2, dy: 16, confidence: 0.9, isLowConfidence: false),
-                PhotoPlanSeam(fromIndex: 1, dx: 1, dy: secondDy, confidence: 0.3, isLowConfidence: true),
+                SourcePlanSeam(fromIndex: 0, dx: -2, dy: 16, confidence: 0.9, isLowConfidence: false),
+                SourcePlanSeam(fromIndex: 1, dx: 1, dy: secondDy, confidence: 0.3, isLowConfidence: true),
             ],
             automaticBars: [
-                PhotoPlanBarMeasurement(inputIndex: 0, top: 6, bottom: 0, topConfidence: 0.9, bottomConfidence: 0),
+                SourcePlanBarMeasurement(inputIndex: 0, top: 6, bottom: 0, topConfidence: 0.9, bottomConfidence: 0),
             ],
             orderAssumed: false
         )
     }
 }
 
-private actor PausedPlanner: PhotoPlanning {
+private actor PausedPlanner: SourcePlanning {
     private var started = false
     private var released = false
     private var startedContinuation: CheckedContinuation<Void, Never>?
     private var releaseContinuation: CheckedContinuation<Void, Never>?
 
-    func planPhotos(_ inputs: [PhotoPlanInput]) async throws -> FrozenPhotoPlan {
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
         started = true
         startedContinuation?.resume()
         startedContinuation = nil
         if !released {
             await withCheckedContinuation { releaseContinuation = $0 }
         }
-        return try await ConnectedPlanner().planPhotos(inputs)
+        return try await ConnectedPlanner().planSource(inputs, strategy: strategy)
     }
 
     func waitForInputs() async {
