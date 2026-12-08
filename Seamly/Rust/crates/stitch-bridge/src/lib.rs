@@ -145,7 +145,7 @@ fn read_source(input: SourceFile) -> Result<(u32, u32, Vec<u8>), BridgePlanningE
 }
 
 fn calculate(frames: Vec<(u32, u32, Vec<u8>)>) -> Result<PlannedPhotos, BridgePlanningError> {
-    use stitch_core::{FrameView, PhotoPlanError};
+    use stitch_core::{FrameView, OrderStrategy, PlanError};
     let views = frames
         .iter()
         .map(|(width, height, bytes)| {
@@ -153,11 +153,12 @@ fn calculate(frames: Vec<(u32, u32, Vec<u8>)>) -> Result<PlannedPhotos, BridgePl
                 .map_err(|_| BridgePlanningError::InvalidInput)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let plan = stitch_core::plan_photos(&views).map_err(|error| match error {
-        PhotoPlanError::InsufficientInputs => BridgePlanningError::InsufficientInput,
-        PhotoPlanError::InvalidInputs => BridgePlanningError::InvalidInput,
-        PhotoPlanError::DisconnectedSet => BridgePlanningError::Disconnected,
-    })?;
+    let plan =
+        stitch_core::plan_source(&views, OrderStrategy::AnyChain).map_err(|error| match error {
+            PlanError::InsufficientInputs => BridgePlanningError::InsufficientInput,
+            PlanError::InvalidInputs => BridgePlanningError::InvalidInput,
+            PlanError::DisconnectedSet => BridgePlanningError::Disconnected,
+        })?;
     Ok(PlannedPhotos {
         ordered_input_indices: plan.ordered_input_indices,
         seams: plan

@@ -1,4 +1,9 @@
-use stitch_core::{FrameView, PhotoPlanError, plan_photos};
+use stitch_core::{FrameView, FrozenPlan, OrderStrategy, PlanError, plan_source};
+
+/// Photos: picker order carries no meaning, so any continuous chain is acceptable.
+fn plan_photos(frames: &[FrameView<'_>]) -> Result<FrozenPlan, PlanError> {
+    plan_source(frames, OrderStrategy::AnyChain)
+}
 
 const WIDTH: usize = 32;
 const HEIGHT: usize = 96;
@@ -17,12 +22,16 @@ fn frame(first_row: usize, salt: u32) -> Vec<u8> {
     data
 }
 
-fn plan(frames: &[Vec<u8>]) -> Result<stitch_core::FrozenPhotoPlan, PhotoPlanError> {
+fn plan(frames: &[Vec<u8>]) -> Result<FrozenPlan, PlanError> {
+    plan_with(frames, OrderStrategy::AnyChain)
+}
+
+fn plan_with(frames: &[Vec<u8>], strategy: OrderStrategy) -> Result<FrozenPlan, PlanError> {
     let views: Vec<_> = frames
         .iter()
         .map(|f| FrameView::new(f, WIDTH as u32, HEIGHT as u32, WIDTH * 4).unwrap())
         .collect();
-    plan_photos(&views)
+    plan_source(&views, strategy)
 }
 
 #[test]
@@ -122,7 +131,7 @@ fn repeated_content_keeps_a_valid_picker_order_and_marks_the_fallback() {
 fn isolated_third_image_fails_after_picker_order_fallback() {
     assert_eq!(
         plan(&[frame(0, 0), frame(55, 0), frame(3, 182192)]).unwrap_err(),
-        PhotoPlanError::DisconnectedSet
+        PlanError::DisconnectedSet
     );
 }
 
@@ -130,7 +139,7 @@ fn isolated_third_image_fails_after_picker_order_fallback() {
 fn at_least_two_inputs_required() {
     assert_eq!(
         plan(&[frame(0, 0)]).unwrap_err(),
-        PhotoPlanError::InsufficientInputs
+        PlanError::InsufficientInputs
     );
 }
 
@@ -218,7 +227,7 @@ fn a_directional_brightness_advantage_without_shared_content_is_disconnected() {
         let value = 222 + pixel[0] / 8;
         pixel[..3].fill(value);
     }
-    assert_eq!(plan(&[a, b]).unwrap_err(), PhotoPlanError::DisconnectedSet);
+    assert_eq!(plan(&[a, b]).unwrap_err(), PlanError::DisconnectedSet);
 }
 
 #[test]
@@ -260,6 +269,98 @@ fn short_crop_with_too_few_coarse_rows_is_disconnected() {
     ];
     assert_eq!(
         plan_photos(&inputs).unwrap_err(),
-        PhotoPlanError::DisconnectedSet
+        PlanError::DisconnectedSet
+    );
+}
+
+#[test]
+fn input_order_keeps_decode_order_even_when_recovery_would_reorder() {
+    // Recovery takes a repeated-tile shortcut here; decode order is a valid chain.
+    // Video trusts decode order, so it is kept and NOT marked as an assumption.
+    let strip = repeated_strip();
+    let inputs: Vec<_> = [0, 32, 64]
+        .map(|row| FrameView::new(&strip[row * 32..], 8, 48, 32).unwrap())
+        .into();
+    let result = plan_source(&inputs, OrderStrategy::InputOrder).unwrap();
+    assert_eq!(result.ordered_input_indices, [0, 1, 2]);
+    assert!(!result.order_assumed);
+    assert_eq!(
+        result.seams.iter().map(|s| s.dy).collect::<Vec<_>>(),
+        [32, 32]
+    );
+}
+
+#[test]
+fn input_order_fails_when_any_adjacent_pair_is_disconnected() {
+    // Recovery would reorder this set into one chain; decode order never does.
+    let shuffled = [frame(110, 0), frame(0, 0), frame(55, 0)];
+    assert_eq!(
+        plan_with(&shuffled, OrderStrategy::RecoverOrInputOrder)
+            .unwrap()
+            .ordered_input_indices,
+        [1, 2, 0]
+    );
+    assert_eq!(
+        plan_with(&shuffled, OrderStrategy::InputOrder).unwrap_err(),
+        PlanError::DisconnectedSet
+    );
+}
+
+/// A long scroll cut into `count` frames 55 rows apart, with the frames after
+/// `gap_after` jumped 400 rows further down: no frame overlaps across the jump.
+fn strip_with_a_gap(count: usize, gap_after: usize) -> Vec<Vec<u8>> {
+    (0..count)
+        .map(|i| frame(i * 55 + if i > gap_after { 400 } else { 0 }, 0))
+        .collect()
+}
+
+#[test]
+fn chain_rescue_is_consistent_across_the_twenty_frame_limit() {
+    // The exhaustive chain search only fits 20 frames. Broadcast sets often
+    // exceed that, so broadcast never uses it: a set the search rescues for
+    // Photos must fail for broadcast at ANY size, not only above 20.
+    let strip = repeated_strip();
+    for rows in [[0, 64, 32], [64, 0, 32], [64, 32, 0]] {
+        let rescued_only_by_search =
+            rows.map(|row| FrameView::new(&strip[row * 32..], 8, 48, 32).unwrap());
+        assert!(plan_source(&rescued_only_by_search, OrderStrategy::AnyChain).is_ok());
+        assert_eq!(
+            plan_source(&rescued_only_by_search, OrderStrategy::RecoverOrInputOrder).unwrap_err(),
+            PlanError::DisconnectedSet,
+            "picker rows {rows:?}"
+        );
+    }
+
+    // The same broken scroll on either side of the limit fails the same way.
+    for count in [19, 25] {
+        let frames = strip_with_a_gap(count, count / 2);
+        for strategy in [
+            OrderStrategy::RecoverOrInputOrder,
+            OrderStrategy::InputOrder,
+        ] {
+            assert_eq!(
+                plan_with(&frames, strategy).unwrap_err(),
+                PlanError::DisconnectedSet,
+                "{count} frames, {strategy:?}"
+            );
+        }
+    }
+    assert_eq!(
+        plan_with(&strip_with_a_gap(19, 9), OrderStrategy::AnyChain).unwrap_err(),
+        PlanError::DisconnectedSet
+    );
+
+    // Above the limit the search cannot run, so Photos refuses the set outright
+    // rather than silently planning it with a weaker method. (The picker caps at 20.)
+    let connected: Vec<_> = (0..21).map(|i| frame(i * 55, 0)).collect();
+    assert_eq!(
+        plan_with(&connected, OrderStrategy::AnyChain).unwrap_err(),
+        PlanError::InvalidInputs
+    );
+    assert_eq!(
+        plan_with(&connected, OrderStrategy::RecoverOrInputOrder)
+            .unwrap()
+            .ordered_input_indices,
+        (0..21).collect::<Vec<u32>>()
     );
 }

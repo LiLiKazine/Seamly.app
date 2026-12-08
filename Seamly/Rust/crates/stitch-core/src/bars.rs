@@ -1,4 +1,4 @@
-use crate::photos::AutomaticBar;
+use crate::planning::AutomaticBar;
 use crate::{FrameProfile, Match, matching::row_difference, profile::is_static};
 
 #[derive(Clone, Copy, Default)]

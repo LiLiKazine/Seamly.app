@@ -8,9 +8,9 @@ pub use pixels::{FrameView, InputError};
 pub use profile::{FrameProfile, profile, static_mask};
 
 mod bars;
-mod photos;
+mod planning;
 mod refinement;
-pub use photos::{AutomaticBar, FrozenPhotoPlan, FrozenSeam, PhotoPlanError, plan_photos};
+pub use planning::{AutomaticBar, FrozenPlan, FrozenSeam, OrderStrategy, PlanError, plan_source};
 
 mod repair;
 mod saved_stitch;

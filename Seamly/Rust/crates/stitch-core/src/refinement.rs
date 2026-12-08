@@ -1,4 +1,4 @@
-use crate::photos::{AutomaticBar, FrozenSeam};
+use crate::planning::{AutomaticBar, FrozenSeam};
 use crate::{
     FrameView, MatchOptions, match_profiles, matching::MINIMUM_OVERLAP, profile::profile_at_height,
 };

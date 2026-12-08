@@ -4,14 +4,37 @@ use crate::{FrameProfile, FrameView, Match, MatchOptions, match_profiles, profil
 use crate::{bars::measure_bars, refinement::refine_seams};
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum PhotoPlanError {
+pub enum PlanError {
     InsufficientInputs,
     InvalidInputs,
     DisconnectedSet,
 }
 
+/// How a source's frame order is decided. Every strategy ends with the same
+/// rule: the chosen order must be one continuous chain, or planning fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrderStrategy {
+    /// Photos. Picker order carries no meaning, so recover the order from
+    /// overlap, fall back to picker order (marked assumed), and finally search
+    /// every directed chain. That search only fits [`MAX_CHAIN_SEARCH`] frames,
+    /// so a larger set is refused rather than planned with a weaker method.
+    AnyChain,
+    /// Broadcast. Recover the order from overlap, then fall back to capture
+    /// order (marked assumed). Capture order is temporal, so a set neither can
+    /// chain is a broken scroll and fails — at any size, never rescued by a
+    /// search that only some sizes could afford.
+    RecoverOrInputOrder,
+    /// Video. Decode order is trusted: only adjacent frames are compared, and
+    /// a break anywhere fails the plan. Never reordered, never marked assumed.
+    InputOrder,
+}
+
+/// The exhaustive chain search memoizes subsets: O(n² 2ⁿ) time and at most
+/// 4 MiB of memo at 20 frames, the Photos picker's limit.
+pub const MAX_CHAIN_SEARCH: usize = 20;
+
 #[derive(Debug)]
-pub struct FrozenPhotoPlan {
+pub struct FrozenPlan {
     pub ordered_input_indices: Vec<u32>,
     pub seams: Vec<FrozenSeam>,
     pub automatic_bars: Vec<AutomaticBar>,
@@ -124,15 +147,27 @@ struct PairMatches {
 }
 
 impl PairMatches {
-    fn new(profiles: &[FrameProfile]) -> Self {
+    /// Every pair, both directions: what recovery and the chain search need.
+    fn all(profiles: &[FrameProfile]) -> Self {
+        let n = profiles.len();
+        Self::measured(
+            profiles,
+            (0..n).flat_map(|i| (i + 1..n).map(move |j| (i, j))),
+        )
+    }
+
+    /// Only neighbours in input order: all a trusted order needs, in O(n).
+    fn adjacent(profiles: &[FrameProfile]) -> Self {
+        Self::measured(profiles, (1..profiles.len()).map(|j| (j - 1, j)))
+    }
+
+    fn measured(profiles: &[FrameProfile], pairs: impl Iterator<Item = (usize, usize)>) -> Self {
         let n = profiles.len();
         let mut matrix = vec![vec![Match::empty(0); n]; n];
-        for i in 0..n {
-            for j in i + 1..n {
-                let mask = static_mask(&profiles[i], &profiles[j]);
-                matrix[i][j] = downward(&profiles[i], &profiles[j], mask.as_deref());
-                matrix[j][i] = downward(&profiles[j], &profiles[i], mask.as_deref());
-            }
+        for (i, j) in pairs {
+            let mask = static_mask(&profiles[i], &profiles[j]);
+            matrix[i][j] = downward(&profiles[i], &profiles[j], mask.as_deref());
+            matrix[j][i] = downward(&profiles[j], &profiles[i], mask.as_deref());
         }
         Self { matrix }
     }
@@ -148,9 +183,10 @@ impl PairMatches {
     /// to O(n² 2ⁿ) and at most 4 MiB of memo storage for the picker's 20 inputs.
     fn alternative_chain(&self) -> Option<Vec<usize>> {
         let n = self.matrix.len();
-        if n > 20 {
-            return None;
-        }
+        debug_assert!(
+            n <= MAX_CHAIN_SEARCH,
+            "AnyChain refuses larger sets up front"
+        );
         let mut next = vec![Vec::new(); n];
         let mut incoming = vec![0usize; n];
         for (a, neighbors) in next.iter_mut().enumerate() {
@@ -305,12 +341,20 @@ impl Chains {
     }
 }
 
-pub fn plan_photos(frames: &[FrameView<'_>]) -> Result<FrozenPhotoPlan, PhotoPlanError> {
+/// Plan one Source image set: order, frozen seams and automatic bars, refined
+/// once here and never again on the draw path.
+pub fn plan_source(
+    frames: &[FrameView<'_>],
+    strategy: OrderStrategy,
+) -> Result<FrozenPlan, PlanError> {
     if frames.len() < 2 {
-        return Err(PhotoPlanError::InsufficientInputs);
+        return Err(PlanError::InsufficientInputs);
     }
-    if u32::try_from(frames.len()).is_err() || frames.iter().any(|f| f.height > i32::MAX as usize) {
-        return Err(PhotoPlanError::InvalidInputs);
+    if u32::try_from(frames.len()).is_err()
+        || frames.iter().any(|f| f.height > i32::MAX as usize)
+        || (strategy == OrderStrategy::AnyChain && frames.len() > MAX_CHAIN_SEARCH)
+    {
+        return Err(PlanError::InvalidInputs);
     }
     let shortest = frames.iter().map(|f| f.height).min().unwrap();
     let tallest = frames.iter().map(|f| f.height).max().unwrap();
@@ -322,7 +366,7 @@ pub fn plan_photos(frames: &[FrameView<'_>]) -> Result<FrozenPhotoPlan, PhotoPla
         tallest.div_ceil(TARGET_ROWS),
     );
     if shortest.div_ceil(step) < MINIMUM_OVERLAP {
-        return Err(PhotoPlanError::DisconnectedSet);
+        return Err(PlanError::DisconnectedSet);
     }
     let profiles: Vec<_> = if shortest == tallest {
         frames.iter().copied().map(profile).collect()
@@ -333,22 +377,27 @@ pub fn plan_photos(frames: &[FrameView<'_>]) -> Result<FrozenPhotoPlan, PhotoPla
             .map(|frame| crate::profile::profile_with_row_step(frame, step))
             .collect()
     };
-    let pairs = PairMatches::new(&profiles);
-    let (order, order_assumed) = match pairs.recover().filter(|order| pairs.continuous(order)) {
-        Some(order) => (order, false),
-        None => {
-            let order: Vec<_> = (0..frames.len()).collect();
-            if pairs.continuous(&order) {
-                (order, true)
-            } else {
-                (
-                    pairs
-                        .alternative_chain()
-                        .ok_or(PhotoPlanError::DisconnectedSet)?,
-                    false,
-                )
-            }
+    let input_order: Vec<_> = (0..frames.len()).collect();
+    let (pairs, order, order_assumed) = if strategy == OrderStrategy::InputOrder {
+        let pairs = PairMatches::adjacent(&profiles);
+        if !pairs.continuous(&input_order) {
+            return Err(PlanError::DisconnectedSet);
         }
+        (pairs, input_order, false)
+    } else {
+        let pairs = PairMatches::all(&profiles);
+        let (order, assumed) = match pairs.recover().filter(|order| pairs.continuous(order)) {
+            Some(order) => (order, false),
+            None if pairs.continuous(&input_order) => (input_order, true),
+            None if strategy == OrderStrategy::AnyChain => (
+                pairs
+                    .alternative_chain()
+                    .ok_or(PlanError::DisconnectedSet)?,
+                false,
+            ),
+            None => return Err(PlanError::DisconnectedSet),
+        };
+        (pairs, order, assumed)
     };
     let matches: Vec<_> = order.windows(2).map(|w| pairs.matrix[w[0]][w[1]]).collect();
     let automatic_bars = measure_bars(&profiles, &order, &matches);
@@ -375,7 +424,7 @@ pub fn plan_photos(frames: &[FrameView<'_>]) -> Result<FrozenPhotoPlan, PhotoPla
         &mut seams,
         refinement_radius,
     );
-    Ok(FrozenPhotoPlan {
+    Ok(FrozenPlan {
         ordered_input_indices: order.into_iter().map(|i| i as u32).collect(),
         seams,
         automatic_bars,

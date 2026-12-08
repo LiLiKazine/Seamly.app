@@ -51,9 +51,25 @@ Pre-release data is disposable, so gaps can be removed outright instead of migra
   its three "lost lock" gaps.
 - Guideline cards (marks, palette, voice) and `readme.md` no longer describe gaps.
 
+### Phase 1 — one planner
+
+- Task 2: `stitch-core`'s `photos.rs` is now `planning.rs` with
+  `plan_source(frames, OrderStrategy) -> Result<FrozenPlan, PlanError>`. Three strategies, not
+  the plan's two: `AnyChain` (Photos), `RecoverOrInputOrder` (broadcast), `InputOrder` (video).
+  `InputOrder` measures only adjacent pairs, so a long video costs O(n) matches, not O(n²).
+
 ## What Was Discovered
 
 - A failed set offers no "Retry": the same frames plan the same way, so retry would be a button
   that cannot help. "Choose again" covers video as well as Photos, since both start in a picker.
 - At regular width a 3:5 plate would promise an image that does not exist, so Source image sets
   are rows above the grid rather than grid cells.
+- **The 20-frame chain search made broadcast results depend on frame count.** The exhaustive
+  `alternative_chain` rescue only fits 20 frames (O(n² 2ⁿ)). Shared by broadcast, a 19-frame set
+  could be rescued into a chain that the same scroll at 25 frames could not, and the rescue
+  reorders *temporal* frames, which can bridge a real fast-flick gap with a wrong chain. So the
+  search is Photos-only (`AnyChain`, where picker order means nothing and the picker caps at 20),
+  `AnyChain` refuses more than 20 frames as invalid input instead of silently skipping the search,
+  and broadcast fails a set that only the search could chain at any size. Pinned by
+  `chain_rescue_is_consistent_across_the_twenty_frame_limit` on the three repeated-strip
+  shuffles that only the search rescues.
