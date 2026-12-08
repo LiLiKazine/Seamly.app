@@ -2,7 +2,20 @@ import CoreGraphics
 import Foundation
 import StitchKit
 
-nonisolated enum PhotoSourceFailure: String, Codable, Sendable {
+/// Where a Source image set's frames came from. It decides how their order is planned.
+nonisolated enum SourceOrigin: String, Codable, Sendable {
+    case photos, video, broadcast
+
+    var strategy: SourceOrderStrategy {
+        switch self {
+        case .photos: .anyChain
+        case .broadcast: .recoverOrInputOrder
+        case .video: .inputOrder
+        }
+    }
+}
+
+nonisolated enum SourceFailure: String, Codable, Sendable {
     case insufficientInput
     case invalidInput
     case disconnected
@@ -10,22 +23,26 @@ nonisolated enum PhotoSourceFailure: String, Codable, Sendable {
     case saving
 }
 
-nonisolated enum PhotoSourceStatus: Codable, Equatable, Sendable {
+nonisolated enum SourceStatus: Codable, Equatable, Sendable {
     case ready
-    case failed(PhotoSourceFailure)
+    case failed(SourceFailure)
 }
 
-nonisolated struct SavedPhotoSource: Codable, Equatable, Identifiable, Sendable {
+nonisolated struct SavedSourceImages: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let destinationID: UUID
     let createdAt: Date
-    /// Keyframes stay in picker order and keep their identities when stitched.
+    let origin: SourceOrigin
+    /// A broadcast that stopped before the extension finalized it. Its Stitch keeps saying so.
+    let endedEarly: Bool
+    /// Keyframes stay in source order (picker, decode or capture) and keep their identities when
+    /// stitched.
     let keyframes: [Keyframe]
     let colorSpaceNames: [String?]
-    var status: PhotoSourceStatus
+    var status: SourceStatus
 }
 
-nonisolated struct PhotoSourceStore: Sendable {
+nonisolated struct SourceImageStore: Sendable {
     let sessions: SessionStore
     private let directory: URL
     private let diagnostics: Diagnostics
@@ -37,7 +54,7 @@ nonisolated struct PhotoSourceStore: Sendable {
         self.diagnostics = diagnostics
     }
 
-    func stagePhotos(_ images: [CGImage]) throws -> SavedPhotoSource {
+    func stage(_ images: [CGImage], origin: SourceOrigin) throws -> SavedSourceImages {
         guard images.count >= 2 else { throw SourcePlanningError.insufficientInput }
 
         let id = UUID()
@@ -55,10 +72,12 @@ nonisolated struct PhotoSourceStore: Sendable {
             try KeyframeIO.writeRaw(image, to: temporary.appendingPathComponent(filename), colorSpace: outputColorSpace)
             return Keyframe(filename: filename, pixelWidth: image.width, pixelHeight: image.height, index: index)
         }
-        let source = SavedPhotoSource(
+        let source = SavedSourceImages(
             id: id,
             destinationID: UUID(),
             createdAt: Date(),
+            origin: origin,
+            endedEarly: false,
             keyframes: keyframes,
             colorSpaceNames: Array(repeating: sharedProfileName ?? CGColorSpace.sRGB as String, count: images.count),
             status: .ready
@@ -70,14 +89,49 @@ nonisolated struct PhotoSourceStore: Sendable {
         return source
     }
 
-    func loadSources() throws -> [SavedPhotoSource] {
+    /// Take a finished broadcast out of the App Group as a Source image set. Its keyframes, ids
+    /// and capture order are kept; only the record is new. The set's record is written into the
+    /// broadcast's own folder first and the folder then moves in ONE rename, so the App Group copy
+    /// is consumed exactly once: an interruption before the rename leaves the broadcast where it
+    /// was, to be adopted on the next scan, and nothing after it can import it again. The Stitch
+    /// it becomes keeps the broadcast's id.
+    func adoptBroadcast(folder broadcast: URL, session: StitchSession) throws -> SavedSourceImages {
+        guard session.keyframes.count >= 2 else { throw SourcePlanningError.insufficientInput }
+        let keyframes = session.keyframes.sorted { $0.index < $1.index }.enumerated().map { slot, keyframe in
+            var keyframe = keyframe
+            keyframe.index = slot
+            return keyframe
+        }
+        let source = SavedSourceImages(
+            id: UUID(),
+            destinationID: session.id,
+            createdAt: session.createdAt,
+            origin: .broadcast,
+            endedEarly: session.status == .recording,
+            keyframes: keyframes,
+            colorSpaceNames: Array(repeating: session.colorSpaceName, count: keyframes.count),
+            status: .ready
+        )
+        try Self.validate(source)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try write(source, in: broadcast)
+        try FileManager.default.moveItem(at: broadcast, to: folder(for: source.id))
+        return source
+    }
+
+    /// Whether a broadcast with this id already became a set or a Stitch here.
+    func hasAdopted(broadcastID: UUID) throws -> Bool {
+        try isPublished(destinationID: broadcastID) || loadSources().contains { $0.destinationID == broadcastID }
+    }
+
+    func loadSources() throws -> [SavedSourceImages] {
         let entries: [URL]
         do {
             entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         } catch let error as CocoaError where Self.isMissingFile(error) {
             return []
         }
-        return entries.compactMap { entry -> SavedPhotoSource? in
+        return entries.compactMap { entry -> SavedSourceImages? in
             guard let id = UUID(uuidString: entry.lastPathComponent) else { return nil }
             do {
                 let source = try loadSource(id: id)
@@ -99,27 +153,39 @@ nonisolated struct PhotoSourceStore: Sendable {
         }.sorted { $0.createdAt > $1.createdAt }
     }
 
-    func loadSource(id: UUID) throws -> SavedPhotoSource {
+    func loadSource(id: UUID) throws -> SavedSourceImages {
         let data = try Data(contentsOf: metadataURL(in: folder(for: id)))
-        let source = try JSONDecoder().decode(SavedPhotoSource.self, from: data)
-        guard source.id == id, source.destinationID != id,
+        let source = try JSONDecoder().decode(SavedSourceImages.self, from: data)
+        guard source.id == id else { throw SourcePlanningError.invalidInput }
+        try Self.validate(source)
+        return source
+    }
+
+    /// A broadcast keeps the extension's file names, so a name is checked for shape, not spelling.
+    private static func validate(_ source: SavedSourceImages) throws {
+        let names = source.keyframes.map(\.filename)
+        guard source.destinationID != source.id,
               source.keyframes.count >= 2,
               source.keyframes.count == source.colorSpaceNames.count,
               Set(source.keyframes.map(\.id)).count == source.keyframes.count,
+              Set(names).count == names.count,
               source.keyframes.enumerated().allSatisfy({ index, frame in
-                  frame.index == index && frame.filename == Self.filename(for: index) &&
+                  frame.index == index && isPlainKeyframeName(frame.filename) &&
                       frame.pixelWidth > 0 && frame.pixelHeight > 0
               }) else {
             throw SourcePlanningError.invalidInput
         }
-        return source
+    }
+
+    private static func isPlainKeyframeName(_ name: String) -> Bool {
+        name.hasSuffix(".bgra") && !name.hasPrefix(".") && !name.contains("/")
     }
 
     func keyframeURL(_ keyframe: Keyframe, sourceID: UUID) -> URL {
         folder(for: sourceID).appendingPathComponent(keyframe.filename)
     }
 
-    func planningInputs(for source: SavedPhotoSource) -> [SourcePlanInput] {
+    func planningInputs(for source: SavedSourceImages) -> [SourcePlanInput] {
         zip(source.keyframes, source.colorSpaceNames).map { keyframe, colorSpaceName in
             SourcePlanInput(
                 url: keyframeURL(keyframe, sourceID: source.id),
@@ -130,7 +196,7 @@ nonisolated struct PhotoSourceStore: Sendable {
         }
     }
 
-    func recordFailure(_ failure: PhotoSourceFailure, for source: SavedPhotoSource) {
+    func recordFailure(_ failure: SourceFailure, for source: SavedSourceImages) {
         var updated = source
         updated.status = .failed(failure)
         do {
@@ -141,7 +207,7 @@ nonisolated struct PhotoSourceStore: Sendable {
         }
     }
 
-    func isPublished(_ source: SavedPhotoSource) -> Bool {
+    func isPublished(_ source: SavedSourceImages) -> Bool {
         isPublished(destinationID: source.destinationID)
     }
 
@@ -175,7 +241,7 @@ nonisolated struct PhotoSourceStore: Sendable {
         }
     }
 
-    private func write(_ source: SavedPhotoSource, in folder: URL) throws {
+    private func write(_ source: SavedSourceImages, in folder: URL) throws {
         let data = try JSONEncoder().encode(source)
         try data.write(to: metadataURL(in: folder), options: .atomic)
     }

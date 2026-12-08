@@ -21,7 +21,7 @@ struct LibraryScreen: View {
         VStack(spacing: 0) {
             NavBar(
                 title: "Library",
-                subtitle: SeamlyNumber.counted(model.captures.count + model.photoSources.count, "item", "items"),
+                subtitle: SeamlyNumber.counted(model.captures.count + model.sources.count, "item", "items"),
                 large: true,
                 onBack: onBack
             ) {
@@ -41,7 +41,7 @@ struct LibraryScreen: View {
                 .accessibilityLabel("More")
             }
 
-            if model.captures.isEmpty && model.photoSources.isEmpty {
+            if model.captures.isEmpty && model.sources.isEmpty {
                 EmptyState(
                     symbol: "tray",
                     title: "No saved items yet",
@@ -130,34 +130,49 @@ struct LibraryScreen: View {
         }
     }
 
+    /// A Source image set is not a capture, so it never borrows the capture's sheet thumbnail: a
+    /// stack glyph, the count, where it came from, and its state in words. Sets list above the
+    /// Stitches in both size classes — as rows even at regular width, because a 3:5 plate would
+    /// promise an image that does not exist (`design-system/ui_kits/seamly-ios/LibraryScreen.jsx`).
+    @ViewBuilder
     private var sourceImagesRows: some View {
-        ForEach(model.photoSources) { source in
-            Button {
-                onOpenSourceImages(source.id)
-            } label: {
-                HStack(spacing: SeamlySpace.s4) {
-                    Image(systemName: "photo.stack")
-                        .foregroundStyle(SeamlyColor.accent)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Source images")
-                            .font(SeamlyFont.headline)
-                            .foregroundStyle(SeamlyColor.ink)
-                        Text(source.createdAt, format: .dateTime.month().day().hour().minute())
-                            .font(SeamlyFont.caption)
-                            .foregroundStyle(SeamlyColor.inkFaint)
-                        Text(sourceStatus(source))
-                            .font(SeamlyFont.caption)
-                            .foregroundStyle(SeamlyColor.inkMuted)
+        if !model.sources.isEmpty {
+            Section {
+                ForEach(model.sources) { source in
+                    Button {
+                        onOpenSourceImages(source.id)
+                    } label: {
+                        HStack(spacing: SeamlySpace.s4) {
+                            Image(systemName: "photo.stack")
+                                .font(.system(size: 26))
+                                .foregroundStyle(SeamlyColor.accent)
+                                .frame(width: 46, height: 46)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(source.title)
+                                    .font(SeamlyFont.headline)
+                                    .foregroundStyle(SeamlyColor.ink)
+                                Text(CaptureCondition.sourceSummary(source))
+                                    .font(SeamlyFont.mono)
+                                    .monospacedDigit()
+                                    .foregroundStyle(SeamlyColor.inkFaint)
+                                StatusNote(kind: sourceStatus(source), size: .small)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .foregroundStyle(SeamlyColor.inkFaint)
+                        }
+                        .padding(.vertical, SeamlySpace.s4)
+                        .contentShape(Rectangle())
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .foregroundStyle(SeamlyColor.inkFaint)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("source-images-row")
                 }
-                .padding(.vertical, SeamlySpace.s4)
-                .contentShape(Rectangle())
+            } header: {
+                Text("Source images".uppercased())
+                    .font(SeamlyFont.caps)
+                    .seamlyCapsTracking()
+                    .foregroundStyle(SeamlyColor.inkFaint)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("source-images-row")
         }
     }
 
@@ -168,9 +183,9 @@ struct LibraryScreen: View {
             .foregroundStyle(SeamlyColor.inkFaint)
     }
 
-    private func sourceStatus(_ source: SavedPhotoSource) -> LocalizedStringKey {
-        if model.activePhotoSourceIDs.contains(source.id) { return "Stitching…" }
-        if case .failed = source.status { return "Stitching failed" }
-        return "Ready to stitch"
+    private func sourceStatus(_ source: SavedSourceImages) -> StatusNote.Kind {
+        if model.activeSourceIDs.contains(source.id) { return .processing }
+        if case .failed = source.status { return .sourceFailed }
+        return .sourceReady
     }
 }

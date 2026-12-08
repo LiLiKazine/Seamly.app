@@ -124,8 +124,8 @@ struct ImportSheet: View {
             HStack(spacing: SeamlySpace.s4) {
                 SeamlyButton("Cancel", variant: .outline, action: onClose)
                     .frame(maxWidth: .infinity)
-                if !isVideo, pickError == nil, let id = model.importedPhotoSourceID,
-                   model.photoSources.contains(where: { $0.id == id }) {
+                if !isVideo, pickError == nil, let id = model.importedSourceID,
+                   model.sources.contains(where: { $0.id == id }) {
                     SeamlyButton("Open source images") {
                         model.clearImportError()
                         onOpenSourceImages(id)

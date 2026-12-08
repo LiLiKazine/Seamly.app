@@ -33,9 +33,15 @@ extension Capture {
     }
 
     /// "Today" / "Yesterday" / "16 August" — a capture is named by when it was made.
-    var title: String {
+    var title: String { SavedSourceImages.title(for: session.createdAt) }
+}
+
+extension SavedSourceImages {
+    /// Named like a capture, by when it was made.
+    var title: String { Self.title(for: createdAt) }
+
+    static func title(for date: Date) -> String {
         let calendar = Calendar.current
-        let date = session.createdAt
         if calendar.isDateInToday(date) { return "Today" }
         if calendar.isDateInYesterday(date) { return "Yesterday" }
         return date.formatted(.dateTime.day().month(.wide))

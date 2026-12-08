@@ -4,16 +4,16 @@ import StitchKit
 import Testing
 @testable import Seamly
 
-struct PhotoImportWorkflowTests {
+struct SourceImportWorkflowTests {
     @Test func failedPlanningPreservesPickerOrderAndFrameIdentitiesOnDisk() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let picked = try fixture.stage()
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: DisconnectedPlanner())
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: DisconnectedPlanner())
 
         await #expect(throws: SourcePlanningError.disconnected) { try await workflow.stitch(sourceID: picked.id) }
 
-        let reopened = try #require(PhotoSourceStore(containerURL: fixture.container).loadSources().first)
+        let reopened = try #require(SourceImageStore(containerURL: fixture.container).loadSources().first)
         #expect(reopened.id == picked.id)
         #expect(reopened.destinationID == picked.destinationID)
         #expect(reopened.status == .failed(.disconnected))
@@ -31,7 +31,7 @@ struct PhotoImportWorkflowTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let picked = try fixture.stage()
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
         let destination = try fixture.sessions.createFolder(for: picked.destinationID)
         let manifest = fixture.sessions.manifestURL(in: destination)
         try FileManager.default.createDirectory(at: manifest, withIntermediateDirectories: false)
@@ -39,14 +39,14 @@ struct PhotoImportWorkflowTests {
 
         await #expect(throws: (any Error).self) { try await workflow.stitch(sourceID: picked.id) }
 
-        let reopenedSources = PhotoSourceStore(containerURL: fixture.container)
+        let reopenedSources = SourceImageStore(containerURL: fixture.container)
         let reopened = try #require(reopenedSources.loadSources().first)
         #expect(reopened.status == .failed(.saving))
         #expect(reopened.keyframes == picked.keyframes)
         #expect(fixture.sessions.loadAll().isEmpty)
 
         try FileManager.default.removeItem(at: manifest)
-        let restartedWorkflow = PhotoImportWorkflow(sourceStore: reopenedSources, planner: ConnectedPlanner())
+        let restartedWorkflow = SourceImportWorkflow(sourceStore: reopenedSources, planner: ConnectedPlanner())
         let saved = try await restartedWorkflow.stitch(sourceID: picked.id)
         #expect(saved == picked.destinationID)
         #expect(try reopenedSources.loadSources().isEmpty)
@@ -60,13 +60,13 @@ struct PhotoImportWorkflowTests {
         let staged = fixture.sources.keyframeURL(picked.keyframes[0], sourceID: picked.id).deletingLastPathComponent()
         let snapshot = fixture.container.appendingPathComponent("before-cleanup")
         try FileManager.default.copyItem(at: staged, to: snapshot)
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
         let saved = try await workflow.stitch(sourceID: picked.id)
         #expect(!FileManager.default.fileExists(atPath: staged.path))
         // Restore the exact staging state from just before a successful manifest write.
         try FileManager.default.moveItem(at: snapshot, to: staged)
 
-        let reopened = PhotoSourceStore(containerURL: fixture.container)
+        let reopened = SourceImageStore(containerURL: fixture.container)
         #expect(try reopened.loadSources().isEmpty)
         #expect(fixture.sessions.loadAll().map(\.id) == [saved])
         #expect(!FileManager.default.fileExists(atPath: staged.path))
@@ -77,7 +77,7 @@ struct PhotoImportWorkflowTests {
         defer { fixture.remove() }
         let picked = try fixture.stage()
         let planner = PausedPlanner()
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: planner)
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: planner)
         let first = Task { try await workflow.stitch(sourceID: picked.id) }
         await planner.waitForInputs()
         let second = Task { try await workflow.stitch(sourceID: picked.id) }
@@ -108,8 +108,8 @@ struct PhotoImportWorkflowTests {
         defer { fixture.remove() }
         let picked = try fixture.stage()
         let planner = PausedPlanner()
-        let firstWorkflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: planner)
-        let otherWorkflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: DisconnectedPlanner())
+        let firstWorkflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: planner)
+        let otherWorkflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: DisconnectedPlanner())
         let first = Task { try await firstWorkflow.stitch(sourceID: picked.id) }
         await planner.waitForInputs()
         let other = Task { try await otherWorkflow.stitch(sourceID: picked.id) }
@@ -136,7 +136,7 @@ struct PhotoImportWorkflowTests {
         try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: false)
         try Data([1, 2, 3, 4]).write(to: abandoned.appendingPathComponent("kf-0000.bgra"))
 
-        let reopened = PhotoSourceStore(containerURL: fixture.container)
+        let reopened = SourceImageStore(containerURL: fixture.container)
         #expect(try reopened.loadSources().map(\.id) == [picked.id])
         #expect(!FileManager.default.fileExists(atPath: abandoned.path))
     }
@@ -147,7 +147,7 @@ struct PhotoImportWorkflowTests {
         let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
         let picked = try fixture.stage(colorSpaces: [sRGB, displayP3, sRGB])
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
         let destination = try await workflow.stitch(sourceID: picked.id)
         let session = try fixture.sessions.readManifest(for: destination)
 
@@ -174,7 +174,7 @@ struct PhotoImportWorkflowTests {
         context.setFillColor(grayColor)
         context.fill(CGRect(x: 0, y: 0, width: 8, height: 16))
         let image = try #require(context.makeImage())
-        let source = try fixture.sources.stagePhotos([image, image])
+        let source = try fixture.sources.stage([image, image], origin: .photos)
 
         #expect(source.colorSpaceNames == [CGColorSpace.sRGB as String, CGColorSpace.sRGB as String])
         let url = fixture.sources.keyframeURL(source.keyframes[0], sourceID: source.id)
@@ -190,7 +190,7 @@ struct PhotoImportWorkflowTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let picked = try fixture.stage()
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner())
         let destination = try await workflow.stitch(sourceID: picked.id)
         try fixture.sessions.delete(destination)
 
@@ -202,7 +202,7 @@ struct PhotoImportWorkflowTests {
         let fixture = try Fixture()
         defer { fixture.remove() }
         let picked = try fixture.stage()
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner(secondDy: 80))
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: ConnectedPlanner(secondDy: 80))
 
         await #expect(throws: SourcePlanningError.unexpected) { try await workflow.stitch(sourceID: picked.id) }
         #expect(try fixture.sources.loadSources().map(\.status) == [.failed(.planning)])
@@ -214,7 +214,7 @@ struct PhotoImportWorkflowTests {
         defer { fixture.remove() }
         let picked = try fixture.stage()
         let planner = PausedPlanner()
-        let workflow = PhotoImportWorkflow(sourceStore: fixture.sources, planner: planner)
+        let workflow = SourceImportWorkflow(sourceStore: fixture.sources, planner: planner)
         let attempt = Task { try await workflow.stitch(sourceID: picked.id) }
         await planner.waitForInputs()
         attempt.cancel()
@@ -228,9 +228,120 @@ struct PhotoImportWorkflowTests {
         }
     }
 
+    // MARK: Every source becomes a Source image set first
+
+    @MainActor @Test func disconnectedVideoLeavesAFailedSourceSet() async throws {
+        let root = try Self.temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let planner = RecordingPlanner(result: nil)
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
+
+        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .video)
+
+        #expect(await planner.strategies == [.inputOrder])
+        #expect(model.captures.isEmpty)
+        let set = try #require(model.sources.first)
+        #expect(model.sources.count == 1)
+        #expect(set.origin == .video)
+        #expect(set.status == .failed(.disconnected))
+    }
+
+    @MainActor @Test func disconnectedBroadcastLeavesAFailedSourceSetAndIsNotReimported() async throws {
+        let root = try Self.temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("app", isDirectory: true)
+        let group = root.appendingPathComponent("group", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let broadcastID = try Self.seedBroadcast(in: group)
+        let planner = RecordingPlanner(result: nil)
+
+        let model = CaptureModel(appContainer: app, groupContainer: group, sourcePlanner: planner)
+        await model.refresh()
+        await model.refresh()
+        let relaunched = CaptureModel(appContainer: app, groupContainer: group, sourcePlanner: planner)
+        await relaunched.refresh()
+
+        // The App Group folder is consumed exactly once: one set, planned once, never re-adopted.
+        #expect(!FileManager.default.fileExists(atPath: SessionStore(containerURL: group).folder(for: broadcastID).path))
+        #expect(await planner.strategies == [.recoverOrInputOrder])
+        #expect(model.captures.isEmpty)
+        for sources in [model.sources, relaunched.sources] {
+            let set = try #require(sources.first)
+            #expect(sources.count == 1)
+            #expect(set.origin == .broadcast)
+            #expect(set.status == .failed(.disconnected))
+            #expect(set.destinationID == broadcastID)
+            #expect(set.keyframes.count == 3)
+        }
+    }
+
+    @MainActor @Test func broadcastPlansWithRecoverThenFallback() async throws {
+        let root = try Self.temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("app", isDirectory: true)
+        let group = root.appendingPathComponent("group", isDirectory: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let broadcastID = try Self.seedBroadcast(in: group)
+        let planner = RecordingPlanner(result: Self.chainOfThree)
+
+        let model = CaptureModel(appContainer: app, groupContainer: group, sourcePlanner: planner)
+        await model.refresh()
+
+        #expect(await planner.strategies == [.recoverOrInputOrder])
+        #expect(model.sources.isEmpty)
+        #expect(model.captures.map(\.id) == [broadcastID])
+        #expect(model.captures.first?.session.seams.map(\.provisionalDy) == [140, 140])
+        #expect(model.pendingResult == broadcastID)
+    }
+
+    @MainActor @Test func successfulVideoReplacesItsSourceSetWithAStitch() async throws {
+        let root = try Self.temporaryContainer()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let planner = RecordingPlanner(result: Self.chainOfThree)
+        let model = CaptureModel(appContainer: root, groupContainer: nil, sourcePlanner: planner)
+
+        await model.importFrames(MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140), origin: .video)
+
+        #expect(await planner.strategies == [.inputOrder])
+        #expect(model.sources.isEmpty)
+        let stitch = try #require(model.captures.first)
+        #expect(model.captures.count == 1)
+        #expect(!stitch.session.orderAssumed)
+        #expect(model.pendingResult == stitch.id)
+    }
+
+    private static let chainOfThree = FrozenSourcePlan(
+        orderedInputIndices: [0, 1, 2],
+        seams: (0..<2).map { SourcePlanSeam(fromIndex: $0, dx: 0, dy: 140, confidence: 0.9, isLowConfidence: false) },
+        automaticBars: [],
+        orderAssumed: false
+    )
+
+    private static func temporaryContainer() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// A finished broadcast as the extension leaves it in the App Group: raw keyframes plus its manifest.
+    @MainActor private static func seedBroadcast(in group: URL) throws -> UUID {
+        let store = SessionStore(containerURL: group)
+        let id = UUID()
+        let folder = try store.createFolder(for: id)
+        var session = StitchSession(id: id, createdAt: Date(), status: .complete, deviceScale: 3,
+                                    orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String)
+        for (i, image) in MediaImportTests.slices(count: 3, width: 120, sliceH: 360, dy: 140).enumerated() {
+            let name = String(format: "kf-%04d.bgra", i)
+            try KeyframeIO.writeRaw(image, to: folder.appendingPathComponent(name))
+            session.keyframes.append(Keyframe(filename: name, pixelWidth: image.width, pixelHeight: image.height, index: i))
+        }
+        try store.writeManifest(session)
+        return id
+    }
+
     private struct Fixture {
         let container: URL
-        var sources: PhotoSourceStore { PhotoSourceStore(containerURL: container) }
+        var sources: SourceImageStore { SourceImageStore(containerURL: container) }
         var sessions: SessionStore { SessionStore(containerURL: container) }
 
         init() throws {
@@ -240,7 +351,7 @@ struct PhotoImportWorkflowTests {
 
         func remove() { try? FileManager.default.removeItem(at: container) }
 
-        func stage(colorSpaces: [CGColorSpace]? = nil) throws -> SavedPhotoSource {
+        func stage(colorSpaces: [CGColorSpace]? = nil) throws -> SavedSourceImages {
             let spaces = colorSpaces ?? Array(repeating: CGColorSpace(name: CGColorSpace.sRGB)!, count: 3)
             let images = try zip([42, 40, 41], spaces).map { width, space in
                 let context = try #require(CGContext(
@@ -253,7 +364,7 @@ struct PhotoImportWorkflowTests {
                 context.fill(CGRect(x: 0, y: 0, width: width, height: 80))
                 return try #require(context.makeImage())
             }
-            return try sources.stagePhotos(images)
+            return try sources.stage(images, origin: .photos)
         }
     }
 }
@@ -312,5 +423,19 @@ private actor PausedPlanner: SourcePlanning {
         released = true
         releaseContinuation?.resume()
         releaseContinuation = nil
+    }
+}
+
+/// Records the strategy each plan was asked for; `nil` result means every plan is disconnected.
+private actor RecordingPlanner: SourcePlanning {
+    private(set) var strategies: [SourceOrderStrategy] = []
+    let result: FrozenSourcePlan?
+
+    init(result: FrozenSourcePlan?) { self.result = result }
+
+    func planSource(_ inputs: [SourcePlanInput], strategy: SourceOrderStrategy) async throws -> FrozenSourcePlan {
+        strategies.append(strategy)
+        guard let result else { throw SourcePlanningError.disconnected }
+        return result
     }
 }

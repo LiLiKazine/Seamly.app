@@ -206,16 +206,14 @@ struct BatchAssemblyTests {
         }
 
         // Manifest lists keyframes in a SCRAMBLED order (mid, bot, top) with no usable geometry —
-        // exactly what a mis-tracked capture leaves behind.
+        // exactly what a mis-tracked capture leaves behind. The extension writes no chrome, so the
+        // adopted Source image set carries only keyframes; the plan supplies everything else.
         let midID = UUID(), bottomID = UUID(), topID = UUID()
         var session = StitchSession(id: id, createdAt: Date(), status: .complete, deviceScale: 2, orientation: .portrait, colorSpaceName: CGColorSpace.sRGB as String)
         session.keyframes = [
             Keyframe(id: midID, filename: "kf-mid.bgra", pixelWidth: W, pixelHeight: H, index: 0),
             Keyframe(id: bottomID, filename: "kf-bot.bgra", pixelWidth: W, pixelHeight: H, index: 1),
             Keyframe(id: topID, filename: "kf-top.bgra", pixelWidth: W, pixelHeight: H, index: 2),
-        ]
-        session.keyframeChrome = [
-            KeyframeChrome(keyframeID: midID, userOverride: ChromeOverride(top: 7)),
         ]
         try groupStore.writeManifest(session)
 
@@ -228,8 +226,7 @@ struct BatchAssemblyTests {
         // Keyframes are now in true scroll order top→bottom.
         let order = capture.session.keyframes.sorted { $0.index < $1.index }.map(\.filename)
         #expect(order == ["kf-top.bgra", "kf-mid.bgra", "kf-bot.bgra"])
-        let remappedMidChrome = try #require(capture.session.keyframeChrome.first { $0.keyframeID == midID })
-        #expect(remappedMidChrome.userOverride == ChromeOverride(top: 7))
+        #expect(Set(capture.session.keyframes.map(\.id)) == [midID, bottomID, topID])
         #expect(capture.session.keyframeChrome.allSatisfy {
             Set(capture.session.keyframes.map(\.id)).contains($0.keyframeID)
         })

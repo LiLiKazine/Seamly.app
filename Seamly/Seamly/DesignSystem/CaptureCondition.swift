@@ -157,6 +157,17 @@ nonisolated extension CaptureCondition {
     ///
     /// Callers still log the raw error to `Diagnostics`: this is what the user reads, not what
     /// we keep.
+    /// An import's failure, worded for where its frames came from.
+    static func message(for error: Error, origin: SourceOrigin) -> String {
+        switch error {
+        case SourcePlanningError.insufficientInput: sourceMessage(for: .insufficientInput, origin: origin)
+        case SourcePlanningError.invalidInput: sourceMessage(for: .invalidInput, origin: origin)
+        case SourcePlanningError.disconnected: sourceMessage(for: .disconnected, origin: origin)
+        case SourcePlanningError.unexpected: sourceMessage(for: .planning, origin: origin)
+        default: message(for: error)
+        }
+    }
+
     static func message(for error: Error) -> String {
         switch error {
         case Compositor.CompositorError.noKeyframes, BatchStitcher.StitchError.empty:
@@ -176,13 +187,13 @@ nonisolated extension CaptureCondition {
         case MediaImporter.ImportError.notEnoughContent:
             "There wasn't enough here to join together."
         case SourcePlanningError.insufficientInput:
-            photoSourceMessage(for: .insufficientInput)
+            sourceMessage(for: .insufficientInput)
         case SourcePlanningError.invalidInput:
-            photoSourceMessage(for: .invalidInput)
+            sourceMessage(for: .invalidInput)
         case SourcePlanningError.disconnected:
-            photoSourceMessage(for: .disconnected)
+            sourceMessage(for: .disconnected)
         case SourcePlanningError.unexpected:
-            photoSourceMessage(for: .planning)
+            sourceMessage(for: .planning)
         case is KeyframeChromeValidationError:
             "What was saved about this capture doesn't add up, so it can't be rebuilt."
         case let error as StitchServiceError:
@@ -212,19 +223,40 @@ nonisolated extension CaptureCondition {
         }
     }
 
-    static func photoSourceMessage(for failure: PhotoSourceFailure) -> String {
-        switch failure {
+    /// Why a Source image set has no Stitch, in one line. Screenshots are "images"; anything
+    /// recorded is "frames". With no origin (an error reaching the generic path) it says "images".
+    static func sourceMessage(for failure: SourceFailure, origin: SourceOrigin? = nil) -> String {
+        let unit = sourceUnit(origin)
+        return switch failure {
         case .insufficientInput:
-            "Choose at least two overlapping screenshots."
+            origin == .photos || origin == nil
+                ? "Choose at least two overlapping screenshots."
+                : "There wasn't enough here to join together."
         case .invalidInput:
-            "Some of the saved images couldn't be read."
+            "Some of the saved \(unit) couldn't be read."
         case .disconnected:
-            "Seamly couldn't connect all the images. Each image needs to overlap the next."
+            "These \(unit) don't form one continuous scroll."
         case .planning:
-            "The stitch couldn't be planned. You can retry with these images."
+            "The stitch couldn't be planned. You can retry with these \(unit)."
         case .saving:
-            "The stitch couldn't be saved. You can retry with these images."
+            "The stitch couldn't be saved. You can retry with these \(unit)."
         }
+    }
+
+    static func sourceUnit(_ origin: SourceOrigin?) -> String {
+        origin == .photos || origin == nil ? "images" : "frames"
+    }
+
+    /// "7 frames · from a recording"
+    static func sourceSummary(_ source: SavedSourceImages) -> String {
+        let count = source.keyframes.count
+        let unit = count == 1 ? String(sourceUnit(source.origin).dropLast()) : sourceUnit(source.origin)
+        let from = switch source.origin {
+        case .photos: "Photos"
+        case .video: "a video"
+        case .broadcast: "a recording"
+        }
+        return "\(count) \(unit) · from \(from)"
     }
 
     /// An error we have no wording for. Prefer whatever the error itself says — a Foundation or

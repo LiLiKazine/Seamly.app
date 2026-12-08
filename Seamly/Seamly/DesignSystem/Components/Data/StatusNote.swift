@@ -3,7 +3,11 @@ import SwiftUI
 /// State is NEVER colour alone: every note carries its word. A wash behind ink — no coloured
 /// left-border card, no bare dot.
 struct StatusNote: View {
-    enum Kind { case ready, processing, flagged, gap, bars, incomplete, orderAssumed, failed }
+    enum Kind {
+        case ready, processing, flagged, gap, bars, incomplete, orderAssumed, failed
+        /// A Source image set: frames saved, no Stitch yet — or none possible.
+        case sourceReady, sourceFailed
+    }
     enum Size { case small, medium }
 
     let kind: Kind
@@ -22,6 +26,8 @@ struct StatusNote: View {
         case .incomplete: "Incomplete"
         case .orderAssumed: "Order assumed"
         case .failed: "Couldn't stitch"
+        case .sourceReady: "Ready to stitch"
+        case .sourceFailed: "Stitching failed"
         }
     }
 
@@ -34,7 +40,8 @@ struct StatusNote: View {
         case .bars: "rectangle.dashed"
         case .incomplete: "exclamationmark.circle"
         case .orderAssumed: "arrow.up.arrow.down"
-        case .failed: "exclamationmark.triangle"
+        case .failed, .sourceFailed: "exclamationmark.triangle"
+        case .sourceReady: "photo.stack"
         }
     }
 
@@ -43,8 +50,8 @@ struct StatusNote: View {
         case .ready: SeamlyColor.markOK
         case .flagged, .bars: SeamlyColor.markFlag
         case .gap: SeamlyColor.markGap
-        case .incomplete, .failed: SeamlyColor.markError
-        case .processing, .orderAssumed: nil
+        case .incomplete, .failed, .sourceFailed: SeamlyColor.markError
+        case .processing, .orderAssumed, .sourceReady: nil
         }
     }
 
@@ -53,8 +60,8 @@ struct StatusNote: View {
         case .ready: SeamlyColor.washOK
         case .flagged, .bars: SeamlyColor.washFlag
         case .gap: SeamlyColor.washGap
-        case .incomplete, .failed: SeamlyColor.washError
-        case .processing, .orderAssumed: .clear
+        case .incomplete, .failed, .sourceFailed: SeamlyColor.washError
+        case .processing, .orderAssumed, .sourceReady: .clear
         }
     }
 

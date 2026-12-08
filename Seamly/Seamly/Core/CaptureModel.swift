@@ -52,9 +52,9 @@ struct Capture: Identifiable {
 @Observable
 final class CaptureModel {
     private(set) var captures: [Capture] = []
-    private(set) var photoSources: [SavedPhotoSource] = []
-    private(set) var activePhotoSourceIDs: Set<UUID> = []
-    private(set) var importedPhotoSourceID: UUID?
+    private(set) var sources: [SavedSourceImages] = []
+    private(set) var activeSourceIDs: Set<UUID> = []
+    private(set) var importedSourceID: UUID?
     /// Set when the most recent pickup produced nothing stitchable, for a friendly nudge.
     private(set) var lastPickupWasEmpty = false
     /// 0…1 while a video import decodes; nil when idle. Drives a determinate progress view.
@@ -83,10 +83,10 @@ final class CaptureModel {
     var isAssemblingNewArrival: Bool { arrivalAssemblyCount > 0 }
 
     private let appStore: SessionStore
-    private let photoSourceStore: PhotoSourceStore
-    private let photoImportWorkflow: PhotoImportWorkflow
-    private let stagePhotoSource: @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource
-    private var photoImportAttemptID: UUID?
+    private let sourceStore: SourceImageStore
+    private let sourceImportWorkflow: SourceImportWorkflow
+    private let stageSource: @Sendable (SourceImageStore, [CGImage], SourceOrigin) async throws -> SavedSourceImages
+    private var importAttemptID: UUID?
     private let groupStore: SessionStore?
     private let groupContainer: URL?
     private let diag: Diagnostics
@@ -105,18 +105,18 @@ final class CaptureModel {
         appContainer: URL = CaptureModel.appContainerURL(),
         groupContainer: URL? = AppGroup.containerURL,
         sourcePlanner: any SourcePlanning = RustSourcePlanner(),
-        stagePhotoSource: @escaping @Sendable (PhotoSourceStore, [CGImage]) async throws -> SavedPhotoSource = { store, images in
-            try await Task.detached { try store.stagePhotos(images) }.value
+        stageSource: @escaping @Sendable (SourceImageStore, [CGImage], SourceOrigin) async throws -> SavedSourceImages = { store, images, origin in
+            try await Task.detached { try store.stage(images, origin: origin) }.value
         },
         stitchService: (any StitchServicing)? = nil,
         renderPreview: @escaping @Sendable (StitchSession, URL) async throws -> CGImage = CaptureModel.renderPreview
     ) {
         let diagnostics = Diagnostics(containerURL: groupContainer, category: .app)
-        let sourceStore = PhotoSourceStore(containerURL: appContainer, diagnostics: diagnostics)
+        let sourceStore = SourceImageStore(containerURL: appContainer, diagnostics: diagnostics)
         self.appStore = SessionStore(containerURL: appContainer)
-        self.photoSourceStore = sourceStore
-        self.photoImportWorkflow = PhotoImportWorkflow(sourceStore: sourceStore, planner: sourcePlanner)
-        self.stagePhotoSource = stagePhotoSource
+        self.sourceStore = sourceStore
+        self.sourceImportWorkflow = SourceImportWorkflow(sourceStore: sourceStore, planner: sourcePlanner)
+        self.stageSource = stageSource
         self.groupStore = groupContainer.map { SessionStore(containerURL: $0) }
         self.groupContainer = groupContainer
         self.diag = diagnostics
@@ -179,20 +179,25 @@ final class CaptureModel {
         // deterministically overwrite a still-unconsumed `true` before the shell ever saw it.
         if imported.sawEmpty { lastPickupWasEmpty = true }
         reload()
+        // Oldest first, so the newest arrival is the last to claim `pendingResult`.
+        for adopted in imported.newArrivals.sorted(by: { $0.createdAt < $1.createdAt }) {
+            do {
+                _ = try await stitchSource(adopted.id, announce: true)
+            } catch {
+                // The set stays in the Library with its failure recorded; Home shows it if newest.
+                if error is CancellationError { return }
+                diag.log("import[broadcast]: \(adopted.id.uuidString.prefix(8)) stitch FAILED: \(error)")
+            }
+        }
         let pending = captures.filter { $0.proxy == nil && $0.phase != .ready }
         diag.log("refresh: \(captures.count) capture(s) after import; \(pending.count) to assemble")
-        // Oldest first. `captures` is newest-first and `pendingResult` is last-write-wins, so
-        // walking it in stored order would hand the navigation to the *oldest* of two captures
-        // that arrived in the same pass — the user wants the one they just made. Also covers a
-        // capture left `.failed` by an earlier pass: a failure is retried on the next scan
-        // (launch or foreground), it just isn't silently re-labelled as work in progress in
+        // Arrivals were assembled (and announced) above. What is left was already in app storage
+        // — re-assembling after a relaunch, or a capture left `.failed` by an earlier pass — and
+        // assembles silently, or launch would navigate straight into whatever the user last had
+        // open. A failure is retried on the next scan, never relabelled as work in progress in
         // between — see `reload()`.
         for capture in pending.reversed() {
-            // Only a session moved out of the App Group *this call* is a new arrival; a
-            // capture that was already sitting in app storage (e.g. re-assembling after a
-            // relaunch) must assemble silently, or launch would navigate straight into
-            // whatever the user last had open.
-            await assemble(capture.id, announce: imported.newArrivals.contains(capture.id))
+            await assemble(capture.id)
         }
     }
 
@@ -215,51 +220,57 @@ final class CaptureModel {
         lastPickupWasEmpty = false
     }
 
-    /// Publish the source images before starting the planner, so they can be retried from Library.
     func importPhotos(_ images: [CGImage]) async {
+        await importFrames(images, origin: .photos)
+    }
+
+    /// Save the frames as a Source image set before starting the planner, so a set that cannot be
+    /// stitched stays in the Library. Photos and decoded video both arrive here.
+    func importFrames(_ images: [CGImage], origin: SourceOrigin) async {
         let attemptID = UUID()
-        photoImportAttemptID = attemptID
-        importedPhotoSourceID = nil
+        importAttemptID = attemptID
+        importedSourceID = nil
         importError = nil
         do {
             try Task.checkCancellation()
-            let source = try await stagePhotoSource(photoSourceStore, images)
+            let source = try await stageSource(sourceStore, images, origin)
             reloadPhotoSources()
             try Task.checkCancellation()
-            guard photoImportAttemptID == attemptID else { return }
-            importedPhotoSourceID = source.id
-            _ = try await stitchPhotoSource(source.id, photoAttempt: attemptID)
+            guard importAttemptID == attemptID else { return }
+            importedSourceID = source.id
+            _ = try await stitchSource(source.id, importAttempt: attemptID)
         } catch {
-            guard photoImportAttemptID == attemptID, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case SourcePlanningError.insufficientInput = error, importedPhotoSourceID == nil {
+            guard importAttemptID == attemptID, !Task.isCancelled, !(error is CancellationError) else { return }
+            if case SourcePlanningError.insufficientInput = error, importedSourceID == nil {
                 lastPickupWasEmpty = true
             } else {
-                importError = CaptureCondition.message(for: error)
+                importError = CaptureCondition.message(for: error, origin: origin)
             }
-            diag.log("import[photos]: FAILED: \(error)")
+            diag.log("import[\(origin.rawValue)]: FAILED: \(error)")
         }
     }
 
-    func retryPhotos(sourceID: UUID) async -> UUID? {
+    func retrySource(sourceID: UUID) async -> UUID? {
         do {
-            return try await stitchPhotoSource(sourceID)
+            return try await stitchSource(sourceID)
         } catch {
             if !Task.isCancelled, !(error is CancellationError) {
-                diag.log("retry[photos]: FAILED: \(error)")
+                diag.log("retry[source]: FAILED: \(error)")
             }
             return nil
         }
     }
 
-    private func stitchPhotoSource(_ id: UUID, photoAttempt: UUID? = nil) async throws -> UUID? {
-        guard activePhotoSourceIDs.insert(id).inserted else { return nil }
+    private func stitchSource(_ id: UUID, announce: Bool = false, importAttempt: UUID? = nil) async throws -> UUID? {
+        guard activeSourceIDs.insert(id).inserted else { return nil }
         defer {
-            activePhotoSourceIDs.remove(id)
+            activeSourceIDs.remove(id)
             reloadPhotoSources()
         }
-        let stitchID = try await photoImportWorkflow.stitch(sourceID: id)
+        let stitchID = try await sourceImportWorkflow.stitch(sourceID: id)
         reload()
-        await assemble(stitchID, announce: photoAttempt != nil && !Task.isCancelled, photoAttempt: photoAttempt)
+        await assemble(stitchID, announce: (announce || importAttempt != nil) && !Task.isCancelled,
+                       importAttempt: importAttempt)
         try Task.checkCancellation()
         return stitchID
     }
@@ -298,32 +309,7 @@ final class CaptureModel {
             importError = CaptureCondition.message(for: error)
             diag.log("importVideo: decode FAILED: \(error) (\(error.localizedDescription))")
         case .success(let images):
-            await runImport { store, diag in
-                try await MediaImporter.write(images: images, into: store, strategy: .inputOrder, source: .video, diag: diag)
-            }
-        }
-    }
-
-    /// Run video import off-main, then reload and assemble the new capture, or
-    /// record a user-visible error. `.notEnoughContent` maps to the friendly empty nudge.
-    private func runImport(_ body: @escaping @Sendable (SessionStore, Diagnostics) async throws -> UUID) async {
-        let store = appStore
-        let diag = self.diag
-        let result: Result<UUID, Error> = await Task.detached {
-            do { return .success(try await body(store, diag)) }
-            catch { return .failure(error) }
-        }.value
-        switch result {
-        case .success(let id):
-            reload()
-            await assemble(id, announce: true)
-        case .failure(let error):
-            if case MediaImporter.ImportError.notEnoughContent = error {
-                lastPickupWasEmpty = true
-            } else {
-                importError = CaptureCondition.message(for: error)
-            }
-            diag.log("import: FAILED: \(error) (\(error.localizedDescription))")
+            await importFrames(images, origin: .video)
         }
     }
 
@@ -335,7 +321,8 @@ final class CaptureModel {
     private struct GroupImportOutcome: Sendable {
         /// At least one imported session had nothing to stitch.
         var sawEmpty = false
-        var newArrivals: Set<UUID> = []
+        /// Broadcasts adopted as Source image sets this pass, to plan and announce.
+        var newArrivals: [SavedSourceImages] = []
     }
 
     /// Move stitchable sessions out of the shared container into app storage; discard the
@@ -345,22 +332,11 @@ final class CaptureModel {
             diag.log("import: no group store (App Group unavailable)")
             return GroupImportOutcome()
         }
-        let appStore = self.appStore
+        let sourceStore = self.sourceStore
         let diag = self.diag
-        let coordinator = self.coordinator
         return await Task.detached {
             let fm = FileManager.default
             var outcome = GroupImportOutcome()
-            do {
-                // The destination's `sessions/` parent must exist or the `moveItem` below fails and
-                // nothing ever imports — on a fresh install nothing else has created it yet.
-                try fm.createDirectory(at: appStore.sessionsDirectory, withIntermediateDirectories: true)
-            } catch {
-                // Without this directory no import can succeed; there's no per-session recovery, so
-                // log and bail rather than silently loop doing nothing.
-                diag.log("import: FAILED to create app sessions dir: \(error.localizedDescription)")
-                return GroupImportOutcome()
-            }
             let sessions = groupStore.loadAll()
             diag.log("import: \(sessions.count) readable session(s) in group")
             for session in sessions {
@@ -377,55 +353,28 @@ final class CaptureModel {
                     continue
                 }
 
-                // Held from before the move until the frozen manifest is written: the moved folder
-                // is visible to any window's scan at once, but a Rust repair must not open it until
-                // its geometry is final. See `StitchStoreCoordinator`.
-                await coordinator.withExclusiveAccess(to: session.id, publishing: true) {
-                    do {
-                        if session.hasStitchableContent {
-                            let dest = appStore.folder(for: session.id)
-                            if fm.fileExists(atPath: dest.path) {
-                                try fm.removeItem(at: source)   // already imported; drop the duplicate
-                                diag.log("import: \(shortID) duplicate dropped (already in app storage)")
-                            } else {
-                                try fm.moveItem(at: source, to: dest)
-                                outcome.newArrivals.insert(session.id)
-                                diag.log("import: \(shortID) IMPORTED into app storage")
-                                // Resolve scroll order + geometry once, now, so the manifest the app
-                                // composites (and the user edits) is correct. The extension's live
-                                // seams/bands are unreliable; re-derive them from the keyframes.
-                                //
-                                // Its *order*, however, is trustworthy: `ScrollCaptureDriver` numbers
-                                // keyframes monotonically as it banks them, so a broadcast's stored
-                                // order is capture order — the same temporal ordering that justifies
-                                // `.inputOrder` for video. So recovery gets first refusal, and only
-                                // when it leaves segment breaks do we fall back to capture order and
-                                // badge `orderAssumed`. Fallback preserves those genuine breaks; seam
-                                // confidence alone never changes the ordering policy.
-                                do {
-                                    let resolved = try StitchAssembler.resolveGeometry(session, in: dest, strategy: .recoverOrInputOrder)
-                                    // Freeze beside resolution, once. See StitchAssembler.freezeGeometry:
-                                    // the draw path must never re-derive geometry, or a repaired join
-                                    // is silently un-repaired on the next launch.
-                                    let frozen = try StitchAssembler.freezeGeometry(resolved, in: dest)
-                                    try appStore.writeManifest(frozen)
-                                    diag.log("import: \(shortID) geometry resolved + frozen (\(frozen.keyframes.count) kf, \(frozen.seams.count) seams, \(frozen.segmentBreaks.count) breaks, orderAssumed=\(frozen.orderAssumed))")
-                                } catch {
-                                    // Non-fatal: keep the extension's manifest so the capture still
-                                    // imports (it may stitch imperfectly) rather than being lost.
-                                    diag.log("import: \(shortID) geometry resolve/freeze FAILED, keeping extension manifest: \(error.localizedDescription)")
-                                }
-                            }
+                do {
+                    if session.hasStitchableContent {
+                        if try sourceStore.hasAdopted(broadcastID: session.id) {
+                            try fm.removeItem(at: source)   // already adopted; drop the duplicate
+                            diag.log("import: \(shortID) duplicate dropped (already adopted)")
                         } else {
-                            outcome.sawEmpty = true
-                            try fm.removeItem(at: source)   // nothing to stitch; discard
-                            diag.log("import: \(shortID) discarded (no stitchable content)")
+                            // The broadcast becomes a Source image set first, like every import;
+                            // planning it is the caller's next step. The extension's seams and
+                            // bands are never trusted — only its keyframes and capture order.
+                            let adopted = try sourceStore.adoptBroadcast(folder: source, session: session)
+                            outcome.newArrivals.append(adopted)
+                            diag.log("import: \(shortID) ADOPTED as source images \(adopted.id.uuidString.prefix(8))")
                         }
-                    } catch {
-                        // Skip this one session but keep importing the rest; a stuck session that
-                        // silently disappears is exactly the failure we're guarding against.
-                        diag.log("import: \(shortID) FAILED to import: \(error.localizedDescription)")
+                    } else {
+                        outcome.sawEmpty = true
+                        try fm.removeItem(at: source)   // nothing to stitch; discard
+                        diag.log("import: \(shortID) discarded (no stitchable content)")
                     }
+                } catch {
+                    // Skip this one session but keep importing the rest; a stuck session that
+                    // silently disappears is exactly the failure we're guarding against.
+                    diag.log("import: \(shortID) FAILED to import: \(error)")
                 }
             }
             return outcome
@@ -470,7 +419,7 @@ final class CaptureModel {
 
     private func reloadPhotoSources() {
         do {
-            photoSources = try photoSourceStore.loadSources()
+            sources = try sourceStore.loadSources()
         } catch {
             diag.log("source images reload FAILED: \(error)")
         }
@@ -480,7 +429,7 @@ final class CaptureModel {
     /// only when this capture just **arrived** (see `pendingResult`) — the default `false`
     /// keeps launch/foreground re-assembly of already-stored captures and the re-assembly after
     /// an open or a repair silent.
-    func assemble(_ id: UUID, announce: Bool = false, photoAttempt: UUID? = nil) async {
+    func assemble(_ id: UUID, announce: Bool = false, importAttempt: UUID? = nil) async {
         guard let index = captures.firstIndex(where: { $0.id == id }) else { return }
         let session = captures[index].session
         let folder = captures[index].folder
@@ -501,7 +450,7 @@ final class CaptureModel {
         // Decided before the session check below: an arrival is still an arrival when its own
         // render is superseded, and the shell must still be told — DECISIONS.md [B4].
         let announces = announce && !Task.isCancelled
-            && (photoAttempt == nil || photoAttempt == photoImportAttemptID)
+            && (importAttempt == nil || importAttempt == importAttemptID)
         // A newer session replaced this one while it rendered (a repair, or a reopen that found
         // another window's save). Its own assembly will set the phase; this proxy is of a version
         // the capture no longer holds, and must not overwrite that.

@@ -8,19 +8,19 @@ struct SourceImagesScreen: View {
 
     @State private var retry: Task<Void, Never>?
 
-    private var source: SavedPhotoSource? {
-        model.photoSources.first { $0.id == sourceID }
+    private var source: SavedSourceImages? {
+        model.sources.first { $0.id == sourceID }
     }
 
     private var isStitching: Bool {
-        model.activePhotoSourceIDs.contains(sourceID)
+        model.activeSourceIDs.contains(sourceID)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             NavBar(
                 title: "Source images",
-                subtitle: source.map { SeamlyNumber.counted($0.keyframes.count, "image", "images") },
+                subtitle: source.map(CaptureCondition.sourceSummary),
                 onBack: {
                     retry?.cancel()
                     onBack()
@@ -31,13 +31,13 @@ struct SourceImagesScreen: View {
                     ProgressNote(label: "Stitching…", value: nil)
                 } else if let source {
                     if case .failed(let failure) = source.status {
-                        Text(CaptureCondition.photoSourceMessage(for: failure))
+                        Text(CaptureCondition.sourceMessage(for: failure, origin: source.origin))
                             .font(SeamlyFont.body)
                             .foregroundStyle(SeamlyColor.markError)
                     }
                     SeamlyButton(retryButtonTitle(for: source)) {
                         retry = Task {
-                            guard let stitchID = await model.retryPhotos(sourceID: sourceID),
+                            guard let stitchID = await model.retrySource(sourceID: sourceID),
                                   !Task.isCancelled else { return }
                             onStitched(stitchID)
                         }
@@ -53,7 +53,7 @@ struct SourceImagesScreen: View {
         .onDisappear { retry?.cancel() }
     }
 
-    private func retryButtonTitle(for source: SavedPhotoSource) -> String {
+    private func retryButtonTitle(for source: SavedSourceImages) -> String {
         if case .failed = source.status { return "Retry stitching" }
         return "Stitch images"
     }

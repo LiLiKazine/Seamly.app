@@ -1,27 +1,27 @@
 import Foundation
 import StitchKit
 
-nonisolated struct PhotoImportWorkflow: Sendable {
-    private let sourceStore: PhotoSourceStore
+nonisolated struct SourceImportWorkflow: Sendable {
+    private let sourceStore: SourceImageStore
     private let planner: any SourcePlanning
 
-    init(sourceStore: PhotoSourceStore, planner: any SourcePlanning) {
+    init(sourceStore: SourceImageStore, planner: any SourcePlanning) {
         self.sourceStore = sourceStore
         self.planner = planner
     }
 
     func stitch(sourceID: UUID) async throws -> UUID {
-        try await PhotoImportCoordinator.shared.stitch(sourceID: sourceID, in: sourceStore, with: planner)
+        try await SourceImportCoordinator.shared.stitch(sourceID: sourceID, in: sourceStore, with: planner)
     }
 }
 
-private actor PhotoImportCoordinator {
-    static let shared = PhotoImportCoordinator()
+private actor SourceImportCoordinator {
+    static let shared = SourceImportCoordinator()
 
     private var waiters: [URL: [CheckedContinuation<Void, Never>]] = [:]
     private var publishedDestinations: [URL: UUID] = [:]
 
-    func stitch(sourceID: UUID, in sourceStore: PhotoSourceStore, with planner: any SourcePlanning) async throws -> UUID {
+    func stitch(sourceID: UUID, in sourceStore: SourceImageStore, with planner: any SourcePlanning) async throws -> UUID {
         let sourceFolder = sourceStore.folder(for: sourceID)
         // While planning suspends the actor, further attempts for this source wait for its result.
         while waiters[sourceFolder] != nil {
@@ -43,9 +43,9 @@ private actor PhotoImportCoordinator {
             waiters.removeValue(forKey: sourceFolder)?.forEach { $0.resume() }
         }
 
-        var failure: PhotoSourceFailure = .planning
+        var failure: SourceFailure = .planning
         do {
-            let plan = try await planner.planSource(sourceStore.planningInputs(for: source), strategy: .anyChain)
+            let plan = try await planner.planSource(sourceStore.planningInputs(for: source), strategy: source.origin.strategy)
             try Task.checkCancellation()
             let session = try makeSession(for: source, plan: plan)
             failure = .saving
@@ -72,7 +72,7 @@ private actor PhotoImportCoordinator {
         return finishPublication(for: source, in: sourceStore)
     }
 
-    private func publish(_ session: StitchSession, for source: SavedPhotoSource, in sourceStore: PhotoSourceStore) throws {
+    private func publish(_ session: StitchSession, for source: SavedSourceImages, in sourceStore: SourceImageStore) throws {
         // Check inside the shared, synchronous publication turn before touching keyframes.
         guard !sourceStore.isPublished(source) else { return }
         let sessions = sourceStore.sessions
@@ -93,13 +93,13 @@ private actor PhotoImportCoordinator {
         try sessions.writeManifest(session)
     }
 
-    private func finishPublication(for source: SavedPhotoSource, in sourceStore: PhotoSourceStore) -> UUID {
+    private func finishPublication(for source: SavedSourceImages, in sourceStore: SourceImageStore) -> UUID {
         publishedDestinations[sourceStore.folder(for: source.id)] = source.destinationID
         sourceStore.removeStaging(for: source.id)
         return source.destinationID
     }
 
-    private func makeSession(for source: SavedPhotoSource, plan: FrozenSourcePlan) throws -> StitchSession {
+    private func makeSession(for source: SavedSourceImages, plan: FrozenSourcePlan) throws -> StitchSession {
         let inputs = source.keyframes
         let sortedSeams = plan.seams.sorted { $0.fromIndex < $1.fromIndex }
         guard inputs.count >= 2,
@@ -144,7 +144,7 @@ private actor PhotoImportCoordinator {
         return StitchSession(
             id: source.destinationID,
             createdAt: source.createdAt,
-            status: .complete,
+            status: source.endedEarly ? .recording : .complete,
             deviceScale: 1,
             orientation: inputs[0].pixelWidth > inputs[0].pixelHeight ? .landscape : .portrait,
             colorSpaceName: source.colorSpaceNames[0],

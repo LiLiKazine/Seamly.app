@@ -145,7 +145,7 @@ struct MediaImportTests {
 
         await first.importPhotos([images[1], images[2], images[0]])
 
-        let source = try #require(first.photoSources.first)
+        let source = try #require(first.sources.first)
         #expect(first.captures.isEmpty)
         #expect(first.pendingResult == nil)
         #expect(source.status == .failed(.disconnected))
@@ -156,10 +156,10 @@ struct MediaImportTests {
             sourcePlanner: FixedPhotoPlanner(result: .success(Self.recoveredPhotoPlan))
         )
         await reopened.refresh()
-        #expect(reopened.photoSources.map(\.id) == [source.id])
-        let result = await reopened.retryPhotos(sourceID: source.id)
+        #expect(reopened.sources.map(\.id) == [source.id])
+        let result = await reopened.retrySource(sourceID: source.id)
 
-        #expect(reopened.photoSources.isEmpty)
+        #expect(reopened.sources.isEmpty)
         let stitch = try #require(reopened.captures.first)
         #expect(stitch.id == source.destinationID)
         #expect(stitch.session.keyframes.map(\.id) == [source.keyframes[2].id, source.keyframes[0].id, source.keyframes[1].id])
@@ -180,7 +180,7 @@ struct MediaImportTests {
         await planner.finish(with: Self.recoveredPhotoPlan)
         await importing.value
 
-        #expect(model.photoSources.count == 1)
+        #expect(model.sources.count == 1)
         #expect(model.captures.isEmpty)
         #expect(model.pendingResult == nil)
         #expect(model.importError == nil)
@@ -203,7 +203,7 @@ struct MediaImportTests {
         await reopened.refresh()
         let failedStitch = try #require(reopened.captures.first)
         #expect(failedStitch.id == stitch.id)
-        #expect(reopened.photoSources.isEmpty)
+        #expect(reopened.sources.isEmpty)
         guard case .failed = failedStitch.phase else {
             Issue.record("A failed preview should keep the saved stitch visible")
             return
@@ -224,7 +224,7 @@ struct MediaImportTests {
             appContainer: root,
             groupContainer: nil,
             sourcePlanner: FixedPhotoPlanner(result: .failure(.disconnected)),
-            stagePhotoSource: { store, images in try await staging.stage(store, images: images) }
+            stageSource: { store, images, _ in try await staging.stage(store, images: images) }
         )
         let images = Self.slices(count: 3, width: 120, sliceH: 360, dy: 140)
         let first = Task { await model.importPhotos(images) }
@@ -234,9 +234,9 @@ struct MediaImportTests {
         await staging.resume()
         await first.value
 
-        let failure = try #require(model.photoSources.first { $0.status == .failed(.disconnected) })
-        #expect(model.photoSources.count == 2)
-        #expect(model.importedPhotoSourceID == failure.id)
+        let failure = try #require(model.sources.first { $0.status == .failed(.disconnected) })
+        #expect(model.sources.count == 2)
+        #expect(model.importedSourceID == failure.id)
     }
 
     private static var recoveredPhotoPlan: FrozenSourcePlan {
@@ -331,8 +331,8 @@ private actor PausedPhotoStaging {
     private var staging: CheckedContinuation<Void, Never>?
     private var waiter: CheckedContinuation<Void, Never>?
 
-    func stage(_ store: PhotoSourceStore, images: [CGImage]) async throws -> SavedPhotoSource {
-        let source = try store.stagePhotos(images)
+    func stage(_ store: SourceImageStore, images: [CGImage]) async throws -> SavedSourceImages {
+        let source = try store.stage(images, origin: .photos)
         if first {
             first = false
             await withCheckedContinuation { continuation in

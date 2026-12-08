@@ -170,7 +170,7 @@ struct AppShell: View {
     }
 
     private func sourceImagesRoute(_ id: UUID) -> Route? {
-        model.photoSources.contains { $0.id == id } ? .sourceImages(id) : nil
+        model.sources.contains { $0.id == id } ? .sourceImages(id) : nil
     }
 
     @ViewBuilder

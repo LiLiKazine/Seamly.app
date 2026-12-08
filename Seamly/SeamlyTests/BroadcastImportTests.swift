@@ -22,9 +22,8 @@ struct BroadcastImportTests {
         try fm.createDirectory(at: appContainer, withIntermediateDirectories: true)
 
         // Extension side: a finished session with two keyframes (stitchable) sitting in the
-        // group. No real pixel bytes behind the keyframe filenames — this test only asserts
-        // the capture *appears* after import, not that assembly succeeds; `CaptureModel`
-        // keeps a capture in `captures` even when `assemble` later fails on the missing files.
+        // group. No real pixel bytes behind the keyframe filenames, so planning cannot read them:
+        // the broadcast still appears — as a failed Source image set, never silently dropped.
         let sessionID = UUID()
         let groupStore = SessionStore(containerURL: groupContainer)
         var session = StitchSession(
@@ -40,7 +39,10 @@ struct BroadcastImportTests {
         let model = CaptureModel(appContainer: appContainer, groupContainer: groupContainer)
         await model.refresh()
 
-        #expect(model.captures.contains { $0.id == sessionID })
+        let set = try #require(model.sources.first { $0.destinationID == sessionID })
+        #expect(set.origin == .broadcast)
+        #expect(set.status == .failed(.invalidInput))
+        #expect(model.captures.isEmpty)
     }
 
     /// The hero path this whole feature exists for: record a broadcast, background the app,
